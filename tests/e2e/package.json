@@ -1,0 +1,11 @@
+{
+  "name": "vocalflow-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node full-suite.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.1"
+  }
+}

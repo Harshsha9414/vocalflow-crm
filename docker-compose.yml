@@ -1,0 +1,143 @@
+name: vocalflow
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    # No host port: MongoDB is reachable only on the Compose network.
+    # Use `docker compose exec mongo mongosh` for debugging.
+    mem_limit: 1g
+    cpus: "1.0"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # One-shot: initiate the replica set (transactions need it) and block until a
+  # primary exists, so the API never races the election.
+  mongo-init:
+    image: mongo:7
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: ["mongosh", "--host", "mongo:27017", "--quiet", "--eval"]
+    command:
+      - |
+        try {
+          if (rs.status().ok === 1) {
+            print("rs0 already initiated");
+            quit(0);
+          }
+        } catch (e) {}
+        try {
+          rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] });
+        } catch (e) {
+          print("rs.initiate: " + e.message);
+        }
+        for (let i = 0; i < 60; i++) {
+          try {
+            if (db.hello().isWritablePrimary) {
+              print("rs0 primary ready");
+              quit(0);
+            }
+          } catch (e) {}
+          sleep(1000);
+        }
+        print("rs0 never became primary");
+        quit(1);
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      ["redis-server", "--maxmemory", "96mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    # No host port: Redis is internal to the Compose network and unauthenticated.
+    mem_limit: 128m
+    cpus: "0.25"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./api
+    restart: unless-stopped
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # The API reads runtime/provider configuration from .env directly. Using
+    # env_file (not ${VAR} interpolation) prevents a stale key exported in the
+    # operator's shell from silently overriding the key they just added to .env.
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    mem_limit: 3g
+    cpus: "2.5"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/vocalflow-api", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 60s
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+    restart: unless-stopped
+    # The web app is a static Next server and does not need the API to boot.
+    # Waiting for API health made a cold start look like a 90s hang.
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    mem_limit: 512m
+    cpus: "0.5"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 10s
+
+  # Optional local structured-extraction model. Off by default: on the pilot VPS
+  # it competes with the API for cores. Fetch the model first:
+  #   ./scripts/fetch-llm-model.sh && docker compose --profile local-llm up --build
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: ["local-llm"]
+    command:
+      [
+        "-m",
+        "/models/qwen3-0.6b-q4_k_m.gguf",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "-c",
+        "2048",
+        "-t",
+        "2",
+        "--jinja",
+      ]
+    volumes:
+      - ./models/llm:/models:ro
+    ports:
+      - "127.0.0.1:8090:8080"
+
+volumes:
+  mongo-data:

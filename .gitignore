@@ -1,0 +1,27 @@
+.env
+.env.local
+.env.*.local
+
+node_modules/
+.next/
+out/
+
+.DS_Store
+*.log
+
+# Go
+/api/vocalflow-api
+/api/server
+/api/bin/
+
+# Large model binaries are fetched, never committed
+/models/llm/*.gguf
+/models/stt/*
+!/models/stt/.gitkeep
+!/models/llm/.gitkeep
+
+/web/public/vad/
+/web/public/ort/
+
+# TypeScript
+*.tsbuildinfo

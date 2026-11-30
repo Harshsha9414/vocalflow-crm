@@ -1,0 +1,18 @@
+# Two hostnames is simpler than a path prefix: the API sets a cookie, and CORS
+# with credentials needs an exact origin.
+#
+# Point DNS for both at the VPS, run `caddy run --config Caddyfile`, and set:
+#   NEXT_PUBLIC_API_URL=https://api.example.com
+#   ALLOWED_ORIGINS=https://app.example.com
+#   COOKIE_SECURE=true
+#   APP_ENV=production
+
+app.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}
+
+api.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}

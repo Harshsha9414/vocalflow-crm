@@ -1,0 +1,198 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --paper: #fbf8f2;
+  --ink: #16130e;
+  --line: #e5ddd0;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* Numbers must line up in a ledger. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ruled-paper texture: the visual language of the thing we are replacing. */
+.ledger-lines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0 31px,
+    var(--line) 31px 32px
+  );
+}
+
+.grain {
+  background-image: radial-gradient(rgba(22, 19, 14, 0.045) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+:focus-visible {
+  outline: 3px solid #d8421c;
+  outline-offset: 2px;
+}
+
+/* The mic is never a dead grey circle: it breathes while it is listening. */
+@keyframes mic-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(216, 66, 28, 0.35), 0 0 38px rgba(216, 66, 28, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 14px rgba(216, 66, 28, 0), 0 0 64px rgba(216, 66, 28, 0.55);
+  }
+}
+
+.mic-live {
+  animation: mic-glow 1.8s ease-in-out infinite;
+}
+
+@keyframes mic-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.mic-bar {
+  transform-origin: bottom;
+  animation: mic-bar 0.75s ease-in-out infinite;
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff;
+  }
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   CRM shell
+   Twenty-inspired density: neutral surfaces, quiet borders, compact type.
+--------------------------------------------------------------------------- */
+.crm-root {
+  background: #f7f7f8;
+  color: #131316;
+  font-feature-settings: "cv11", "ss01";
+}
+
+.crm-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+.crm-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.crm-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #d4d4d8;
+}
+.crm-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.crm-card {
+  border: 1px solid #e6e6e8;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(18, 18, 20, 0.03);
+}
+
+.crm-row:hover {
+  background: #fafafa;
+}
+
+.crm-table th {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6e6e76;
+}
+
+.crm-table td {
+  font-size: 13px;
+}
+
+@keyframes crm-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.crm-rise {
+  animation: crm-rise 0.22s ease-out both;
+}
+
+@keyframes crm-mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(216, 66, 28, 0.35), 0 10px 30px rgba(216, 66, 28, 0.3);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(216, 66, 28, 0), 0 10px 40px rgba(216, 66, 28, 0.45);
+  }
+}
+
+.crm-mic {
+  animation: crm-mic-pulse 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crm-rise,
+  .crm-mic {
+    animation: none !important;
+  }
+}
+
+/* Compact control density inside the settings form. */
+.settings-form input,
+.settings-form select {
+  height: 2.5rem;
+  border-radius: 6px;
+  border-color: #e6e6e8;
+  font-size: 13px;
+}
+.settings-form label > span:first-child {
+  font-size: 12px;
+}
+.settings-form label span.text-base {
+  font-size: 13px;
+}
+.settings-form label span.text-xs {
+  font-size: 10px;
+}

@@ -1,0 +1,108 @@
+package repo
+
+import (
+	"context"
+	"errors"
+
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+
+	"vocalflow/api/internal/models"
+)
+
+var ErrPhoneTaken = errors.New("repo: phone already registered")
+
+func (r *Repo) CreateCustomer(ctx context.Context, c *models.Customer) error {
+	_, err := r.db.Collection("customers").InsertOne(ctx, c)
+	if mongo.IsDuplicateKeyError(err) {
+		return ErrPhoneTaken
+	}
+	return err
+}
+
+func (r *Repo) CustomerByPhone(ctx context.Context, businessID primitive.ObjectID, phone string) (*models.Customer, error) {
+	var c models.Customer
+	err := r.db.Collection("customers").FindOne(ctx, bson.M{
+		"business_id": businessID,
+		"phone":       phone,
+		"is_walkin":   false,
+	}).Decode(&c)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ListCustomers excludes the walk-in bucket: it is an aggregation device, not a
+// person the owner ever wants to see in a list.
+func (r *Repo) ListCustomers(ctx context.Context, businessID primitive.ObjectID, limit int64) ([]models.Customer, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 50
+	}
+	cur, err := r.db.Collection("customers").Find(ctx,
+		bson.M{"business_id": businessID, "is_walkin": false},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}).SetLimit(limit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+
+	out := make([]models.Customer, 0, limit)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *Repo) WalkinCustomer(ctx context.Context, businessID primitive.ObjectID) (*models.Customer, error) {
+	var c models.Customer
+	err := r.db.Collection("customers").FindOne(ctx, bson.M{
+		"business_id": businessID, "is_walkin": true,
+	}).Decode(&c)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// CustomerHistory counts the records that pin a customer in the books.
+// A customer with bills, payments or ledger entries cannot be deleted:
+// history is append-only, so void or reconcile first.
+func (r *Repo) CustomerHistory(ctx context.Context, businessID, customerID primitive.ObjectID) (invoices, payments, ledger int64, err error) {
+	filter := bson.M{"business_id": businessID, "customer_id": customerID}
+	if invoices, err = r.db.Collection("invoices").CountDocuments(ctx, filter); err != nil {
+		return 0, 0, 0, err
+	}
+	if payments, err = r.db.Collection("payments").CountDocuments(ctx, filter); err != nil {
+		return 0, 0, 0, err
+	}
+	if ledger, err = r.db.Collection("ledger_entries").CountDocuments(ctx, filter); err != nil {
+		return 0, 0, 0, err
+	}
+	return invoices, payments, ledger, nil
+}
+
+// DeleteCustomer removes a customer and their plain-text notes. Callers must
+// refuse when CustomerHistory is non-zero; this function is the dumb writer.
+func (r *Repo) DeleteCustomer(ctx context.Context, businessID, customerID primitive.ObjectID) error {
+	filter := bson.M{"_id": customerID, "business_id": businessID, "is_walkin": false}
+	res, err := r.db.Collection("customers").DeleteOne(ctx, filter)
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return ErrNotFound
+	}
+	_, err = r.db.Collection("notes").DeleteMany(ctx,
+		bson.M{"business_id": businessID, "customer_id": customerID})
+	return err
+}
