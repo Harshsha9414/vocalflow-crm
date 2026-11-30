@@ -16,3 +16,20 @@ api.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8080
 }
+
+# Same-domain alternative (use this when NEXT_PUBLIC_API_URL is the app
+# origin itself): route only the API paths to the API container. Same-origin
+# means no CORS preflight at all and the Lax session cookie just works.
+#
+# app.example.com {
+# 	encode zstd gzip
+# 	handle_path /v1/* {
+# 		reverse_proxy 127.0.0.1:8080
+# 	}
+# 	handle /ws/* {
+# 		reverse_proxy 127.0.0.1:8080
+# 	}
+# 	handle {
+# 		reverse_proxy 127.0.0.1:3000
+# 	}
+# }
