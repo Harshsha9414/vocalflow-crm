@@ -478,6 +478,70 @@ func TestUpdateItemPersistsAndAudits(t *testing.T) {
 	}
 }
 
+// A customer created with an opening balance is a money write and must be
+// audited in the same transaction.
+func TestCustomerOpeningIsAudited(t *testing.T) {
+	f := newFixture(t)
+	rp := repo.New(f.db)
+	c := &models.Customer{
+		ID: primitive.NewObjectID(), BusinessID: f.bizID,
+		Name: "Opening Customer", CreatedVia: "manual", CreatedBy: f.userID,
+	}
+	if err := rp.CreateCustomerWithOpening(context.Background(), c, 5000); err != nil {
+		t.Fatalf("create opening customer: %v", err)
+	}
+
+	var ev models.AuditEvent
+	if err := f.db.Collection("audit_log").FindOne(context.Background(),
+		bson.M{"business_id": f.bizID, "action": "customer.create"}).Decode(&ev); err != nil {
+		t.Fatalf("customer.create audit missing: %v", err)
+	}
+	if ev.TargetID != c.ID || ev.AmountPaise != 5000 || ev.UserID != f.userID {
+		t.Fatalf("audit = %+v", ev)
+	}
+}
+
+// An audit insert failure must abort the whole money transaction.
+func TestAuditFailureRollsBackWrite(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	validator := bson.M{"$jsonSchema": bson.M{"required": []string{"must_not_exist"}}}
+	if err := f.db.CreateCollection(ctx, "audit_log", options.CreateCollection().SetValidator(validator)); err != nil {
+		t.Fatalf("create constrained audit_log: %v", err)
+	}
+
+	committer := commit.New(repo.New(f.db), commit.Config{})
+	_, err := committer.Commit(ctx, brain.CommitRequest{
+		SessionID: "ses-audit-fail", BusinessID: f.bizID.Hex(), UserID: f.userID.Hex(),
+		IdempotencyKey: "audit-fail-1", CustomerID: f.custID.Hex(), CustomerName: "Shyam",
+		Lines: []brain.CommitLine{{
+			ItemID: f.itemID.Hex(), ItemName: f.itemName, Qty: 1,
+			Unit: "packet", Mode: "rate", RatePaise: 2000,
+		}},
+	})
+	if err == nil {
+		t.Fatal("commit succeeded despite a failing audit insert")
+	}
+	if n := count(t, f.db, "invoices", bson.M{}); n != 0 {
+		t.Fatalf("invoices = %d after failed audit, want 0", n)
+	}
+	if n := count(t, f.db, "ledger_entries", bson.M{}); n != 0 {
+		t.Fatalf("ledger entries = %d after failed audit, want 0", n)
+	}
+	if n := count(t, f.db, "stock_movements", bson.M{}); n != 0 {
+		t.Fatalf("stock movements = %d after failed audit, want 0", n)
+	}
+	var customer struct {
+		BalancePaise int64 `bson:"balance_paise"`
+	}
+	if err := f.db.Collection("customers").FindOne(ctx, bson.M{"_id": f.custID}).Decode(&customer); err != nil {
+		t.Fatal(err)
+	}
+	if customer.BalancePaise != 0 {
+		t.Fatalf("customer balance = %d after failed audit, want 0", customer.BalancePaise)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)

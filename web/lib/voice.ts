@@ -329,7 +329,7 @@ export class VoiceSocket {
   private mode: VoiceMode;
   private language: string;
 
-  constructor(mode: VoiceMode = "conversation", language = "en") {
+  constructor(mode: VoiceMode = "conversation", language = "hinglish") {
     this.mode = mode;
     this.language = language;
   }

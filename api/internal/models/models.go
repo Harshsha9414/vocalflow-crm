@@ -65,6 +65,7 @@ type Customer struct {
 	BalancePaise   int64              `bson:"balance_paise" json:"balance_paise"`
 	IsDemo         bool               `bson:"is_demo" json:"is_demo"`
 	CreatedVia     string             `bson:"created_via" json:"created_via"`
+	CreatedBy      primitive.ObjectID `bson:"created_by,omitempty" json:"created_by,omitempty"`
 	CreatedAt      time.Time          `bson:"created_at" json:"created_at"`
 	UpdatedAt      time.Time          `bson:"updated_at" json:"updated_at"`
 

@@ -31,11 +31,13 @@ const (
 )
 
 type fakeSTT struct {
-	srv      *httptest.Server
-	dials    atomic.Int32
-	final    string
-	mu       sync.Mutex
-	recorded []string
+	srv        *httptest.Server
+	dials      atomic.Int32
+	final      string
+	mu         sync.Mutex
+	recorded   []string
+	language   string
+	closeAfter atomic.Int32
 }
 
 func newFakeSTT(t *testing.T, final string) *fakeSTT {
@@ -48,12 +50,18 @@ func newFakeSTT(t *testing.T, final string) *fakeSTT {
 		}
 		defer c.CloseNow()
 		f.dials.Add(1)
+		f.mu.Lock()
+		f.language = r.URL.Query().Get("language_code")
+		f.mu.Unlock()
 
 		_ = writeJSON(c, map[string]any{
 			"event":      "session.begin",
 			"request_id": "test",
 			"config":     map[string]any{"model": "saaras:v4", "language_code": "auto"},
 		})
+		if n := f.closeAfter.Load(); n > 0 && f.dials.Load() >= n {
+			return
+		}
 
 		for {
 			typ, data, err := c.Read(r.Context())
@@ -115,6 +123,12 @@ func (f *fakeSTT) events() []string {
 }
 
 func (f *fakeSTT) url() string { return wsURL(f.srv.URL) }
+
+func (f *fakeSTT) dialedLanguage() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.language
+}
 
 type fakeTTS struct {
 	srv   *httptest.Server
@@ -494,6 +508,48 @@ func TestGatewayTypedTurn(t *testing.T) {
 	}
 }
 
+func TestGatewayDialsWithSessionLanguage(t *testing.T) {
+	h := newHarnessInfo(t, 10*time.Millisecond, true, voice.SessionInfo{
+		SessionID: "ses-hi",
+		Language:  "hi",
+	})
+	h.readUntil("ready", 2*time.Second)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && h.stt.dialedLanguage() == "" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.stt.dialedLanguage(); got != "hi-IN" {
+		t.Fatalf("STT dial language = %q, want hi-IN", got)
+	}
+}
+
+func TestGatewayRedialIsBounded(t *testing.T) {
+	h := newHarness(t, 10*time.Millisecond)
+	h.readUntil("ready", 2*time.Second)
+	h.stt.closeAfter.Store(2)
+
+	h.sendAudio(sentinelDrop)
+
+	deadline := time.Now().Add(5 * time.Second)
+	sawUnavailable := false
+	for time.Now().Before(deadline) {
+		msg := h.read(time.Now().Add(200 * time.Millisecond))
+		if msg == nil {
+			continue
+		}
+		if msg["type"] == "error" && msg["code"] == "STT_UNAVAILABLE" {
+			sawUnavailable = true
+			break
+		}
+	}
+	if !sawUnavailable {
+		t.Fatal("no STT_UNAVAILABLE after the redial budget")
+	}
+	if n := h.stt.dials.Load(); n > 4 {
+		t.Fatalf("redials were not bounded: %d dials", n)
+	}
+}
+
 func TestGatewayRecoversFromSTTError(t *testing.T) {
 	h := newHarness(t, 10*time.Millisecond)
 	h.readUntil("ready", 2*time.Second)
@@ -501,7 +557,7 @@ func TestGatewayRecoversFromSTTError(t *testing.T) {
 	h.sendAudio(sentinelDrop)
 
 	errFrame := h.readUntil("error", 2*time.Second)
-	if errFrame["code"] != "STT_DISCONNECTED" {
+	if errFrame["code"] != "STT_DISCONNECTED" || errFrame["message_en"] == "" || errFrame["retryable"] != true {
 		t.Fatalf("error frame = %+v", errFrame)
 	}
 

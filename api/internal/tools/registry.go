@@ -576,7 +576,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			// Go opens the gate. The model asked; the state machine decides.
 			st.Pending = &voice.Pending{
 				Kind:       "bill.commit",
-				ProposalID: fmt.Sprintf("prop-%d", turn.Seq()),
+				ProposalID: proposalID(turn, "prop"),
 				Prompt:     strings.TrimSpace(a.Prompt),
 				OpenedSeq:  turn.Seq(),
 			}
@@ -656,7 +656,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind: "bill+payment", CustomerID: cust.ID, CustomerName: cust.Name,
 				Walkin: a.Walkin, Lines: lines,
 				PaymentPaise: a.AmountPaise, PaymentMode: mode,
-				PaymentKey: fmt.Sprintf("voice-combo-%d-%s", turn.Seq(), cust.ID),
+				PaymentKey: paymentKey(turn, "voice-combo", cust.ID),
 			}
 			st.Pending = &voice.Pending{
 				Kind:       "bill.pay.commit",
@@ -716,7 +716,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind: "payment", CustomerID: cust.ID, CustomerName: cust.Name,
 				PaymentPaise: amount, PaymentMode: mode,
 				AdvancePaise: plan.Advance, UninvoicedPaise: plan.Uninvoiced,
-				PaymentKey: fmt.Sprintf("voice-pay-%d-%s", turn.Seq(), cust.ID),
+				PaymentKey: paymentKey(turn, "voice-pay", cust.ID),
 			}
 			for _, al := range plan.Allocations {
 				draft.PaymentAllocations = append(draft.PaymentAllocations, voice.DraftPaymentAllocation{
@@ -783,7 +783,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				MemoryCategory: strings.TrimSpace(a.Category), MemoryEntityRef: strings.TrimSpace(a.EntityRef),
 			}
 			st.Pending = &voice.Pending{
-				Kind: "memory.save", ProposalID: fmt.Sprintf("mem-%d", turn.Seq()),
+				Kind: "memory.save", ProposalID: proposalID(turn, "mem"),
 				Prompt:    fmt.Sprintf("याद रख लूँ: %q?", fact),
 				OpenedSeq: turn.Seq(),
 			}
@@ -916,7 +916,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				NewCustomerPhone: a.Phone, NewCustomerAddress: a.Address,
 			}
 			st.Pending = &voice.Pending{
-				Kind: "customer.commit", ProposalID: fmt.Sprintf("cust-%d", turn.Seq()),
+				Kind: "customer.commit", ProposalID: proposalID(turn, "cust"),
 				Prompt:    fmt.Sprintf("%s को ग्राहक के रूप में जोड़ें?", name),
 				OpenedSeq: turn.Seq(),
 			}
@@ -990,7 +990,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind:       "customer.update",
-				ProposalID: fmt.Sprintf("cust-upd-%d", turn.Seq()),
+				ProposalID: proposalID(turn, "cust-upd"),
 				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
 				OpenedSeq:  turn.Seq(),
 			}
@@ -1062,7 +1062,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind:       "item.update",
-				ProposalID: fmt.Sprintf("item-upd-%d", turn.Seq()),
+				ProposalID: proposalID(turn, "item-upd"),
 				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
 				OpenedSeq:  turn.Seq(),
 			}
@@ -1104,7 +1104,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 					StockRatePaise: a.RatePaise, StockOpening: a.Opening,
 				}
 				st.Pending = &voice.Pending{
-					Kind: "stock.commit", ProposalID: fmt.Sprintf("stock-%d", turn.Seq()),
+					Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
 					Prompt:    fmt.Sprintf("%s में %.0f %s जोड़ें?", item.Name, a.Qty, unit),
 					OpenedSeq: turn.Seq(),
 				}
@@ -1130,7 +1130,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				StockRatePaise: a.RatePaise, StockOpening: a.Opening,
 			}
 			st.Pending = &voice.Pending{
-				Kind: "stock.commit", ProposalID: fmt.Sprintf("stock-%d", turn.Seq()),
+				Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
 				Prompt:    fmt.Sprintf("%s को नया आइटम बनाकर %.0f %s जोड़ें?", name, a.Qty, unit),
 				OpenedSeq: turn.Seq(),
 			}
@@ -1153,7 +1153,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Pending = &voice.Pending{
-				Kind: "customer.delete", ProposalID: fmt.Sprintf("del-cust-%d", turn.Seq()),
+				Kind: "customer.delete", ProposalID: proposalID(turn, "del-cust"),
 				TargetID: cust.ID, Destructive: true,
 				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का?", cust.Name),
 				OpenedSeq: turn.Seq(),
@@ -1177,7 +1177,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Pending = &voice.Pending{
-				Kind: "item.delete", ProposalID: fmt.Sprintf("del-item-%d", turn.Seq()),
+				Kind: "item.delete", ProposalID: proposalID(turn, "del-item"),
 				TargetID: item.ID, Destructive: true,
 				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का?", item.Name),
 				OpenedSeq: turn.Seq(),
@@ -1194,14 +1194,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		switch c.LastKind {
 		case "bill":
 			p = voice.Pending{
-				Kind: "invoice.void", ProposalID: fmt.Sprintf("undo-%d", turn.Seq()),
+				Kind: "invoice.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
 				Prompt:      fmt.Sprintf("%s का बिल %s undo करना है। पक्का?", c.LastCustomerName, c.LastNumber),
 				Destructive: true, OpenedSeq: turn.Seq(),
 			}
 		case "payment":
 			p = voice.Pending{
-				Kind: "payment.void", ProposalID: fmt.Sprintf("undo-%d", turn.Seq()),
+				Kind: "payment.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
 				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है। पक्का?", c.LastCustomerName, c.LastAmountPaise/100),
 				Destructive: true, OpenedSeq: turn.Seq(),
@@ -1245,7 +1245,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Pending = &voice.Pending{
 				Kind:        "payment.void",
-				ProposalID:  fmt.Sprintf("void-pay-%d", turn.Seq()),
+				ProposalID:  proposalID(turn, "void-pay"),
 				TargetID:    pay.ID,
 				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है। पक्का?", cust.Name, pay.AmountPaise/100),
 				Destructive: true,
@@ -1278,7 +1278,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Pending = &voice.Pending{
 				Kind:        "invoice.void",
-				ProposalID:  fmt.Sprintf("void-%d", turn.Seq()),
+				ProposalID:  proposalID(turn, "void"),
 				TargetID:    inv.ID,
 				Prompt:      fmt.Sprintf("%s का बिल %s, void करना है। पक्का?", inv.CustomerName, inv.Number),
 				Destructive: true,
@@ -1331,6 +1331,17 @@ func (r *Registry) mutate(turn *voice.Turn, transcript string, fn func(*voice.St
 		"gate":        st.Pending != nil,
 		"total_ready": len(st.Draft.Lines) > 0,
 	}), nil
+}
+
+// proposalID and paymentKey include the session id and the turn seq. The seq
+// restarts at 1 in every session, so a key built from the seq alone can collide
+// with another device's proposal and silently replay its record.
+func proposalID(turn *voice.Turn, prefix string) string {
+	return fmt.Sprintf("%s-%s-%d", prefix, turn.SessionID(), turn.Seq())
+}
+
+func paymentKey(turn *voice.Turn, prefix, suffix string) string {
+	return fmt.Sprintf("%s-%s-%d-%s", prefix, turn.SessionID(), turn.Seq(), suffix)
 }
 
 func jsonString(v any) string {

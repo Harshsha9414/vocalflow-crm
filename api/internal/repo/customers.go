@@ -109,6 +109,9 @@ func (r *Repo) UpdateCustomer(ctx context.Context, businessID, customerID primit
 			bson.M{"$set": set},
 		)
 		if err != nil {
+			if mongo.IsDuplicateKeyError(err) {
+				return nil, ErrPhoneTaken
+			}
 			return nil, err
 		}
 		if res.MatchedCount == 0 {
@@ -143,6 +146,13 @@ func (r *Repo) DeleteCustomer(ctx context.Context, businessID, customerID, userI
 			return nil, err
 		}
 
+		invoices, payments, ledger, err := r.CustomerHistory(sc, businessID, customerID)
+		if err != nil {
+			return nil, err
+		}
+		if invoices+payments+ledger > 0 {
+			return nil, ErrCustomerHasHistory
+		}
 		res, err := r.db.Collection("customers").DeleteOne(sc, filter)
 		if err != nil {
 			return nil, err

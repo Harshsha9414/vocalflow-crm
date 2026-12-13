@@ -163,6 +163,8 @@ func specs() []spec {
 			validator: req("business_id", "customer_id", "amount_paise", "created_at"),
 			indexes: []mongo.IndexModel{
 				{Keys: bson.D{{Key: "business_id", Value: 1}, {Key: "customer_id", Value: 1}, {Key: "received_at", Value: -1}}},
+				{Keys: bson.D{{Key: "business_id", Value: 1}, {Key: "idempotency_key", Value: 1}},
+					Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"idempotency_key": bson.M{"$gt": ""}})},
 			},
 		},
 		{

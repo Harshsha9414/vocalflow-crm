@@ -46,7 +46,7 @@ type customerDraft struct {
 	Address string
 }
 
-func (h *Handlers) commitCustomer(ctx context.Context, businessID primitive.ObjectID, draft customerDraft, via string, openingPaise int64) (*models.Customer, error) {
+func (h *Handlers) commitCustomer(ctx context.Context, businessID, userID primitive.ObjectID, draft customerDraft, via string, openingPaise int64) (*models.Customer, error) {
 	name := strings.TrimSpace(draft.Name)
 	phone, err := normalizePhone(draft.Phone)
 	if err != nil {
@@ -74,6 +74,7 @@ func (h *Handlers) commitCustomer(ctx context.Context, businessID primitive.Obje
 		IsWalkin:     false,
 		BalancePaise: 0,
 		CreatedVia:   via,
+		CreatedBy:    userID,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -200,7 +201,7 @@ func (h *Handlers) createCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c, err := h.commitCustomer(r.Context(), *user.BusinessID, customerDraft{
+	c, err := h.commitCustomer(r.Context(), *user.BusinessID, uid, customerDraft{
 		Name: req.Name, Phone: req.Phone, Address: req.Address,
 	}, "typed", req.OpeningBalancePaise)
 	if err != nil {
@@ -313,6 +314,11 @@ func (h *Handlers) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.DeleteCustomer(r.Context(), *user.BusinessID, customerID, uid); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "Customer not found.", nil)
+			return
+		}
+		if errors.Is(err, repo.ErrCustomerHasHistory) {
+			writeError(w, http.StatusConflict, "CUSTOMER_HAS_HISTORY",
+				"This customer has bills or payments. Void them first — history is never deleted.", nil)
 			return
 		}
 		h.log.Error("delete customer", "err", err)

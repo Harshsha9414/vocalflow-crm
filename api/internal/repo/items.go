@@ -205,6 +205,11 @@ func (r *Repo) DeleteItem(ctx context.Context, businessID, itemID, userID primit
 			return nil, err
 		}
 
+		if blocked, err := r.ItemHasHistory(sc, businessID, itemID); err != nil {
+			return nil, err
+		} else if blocked {
+			return nil, ErrItemHasHistory
+		}
 		res, err := r.db.Collection("items").DeleteOne(sc, filter)
 		if err != nil {
 			return nil, err

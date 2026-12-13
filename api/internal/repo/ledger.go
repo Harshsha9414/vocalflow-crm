@@ -286,6 +286,13 @@ func (r *Repo) CreateCustomerWithOpening(ctx context.Context, c *models.Customer
 				return nil, err
 			}
 		}
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: c.BusinessID, UserID: c.CreatedBy,
+			Action: "customer.create", TargetKind: "customer", TargetID: c.ID,
+			AmountPaise: openingPaise, Summary: c.Name, At: now,
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	})
 	if mongo.IsDuplicateKeyError(err) {

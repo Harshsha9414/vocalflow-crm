@@ -566,11 +566,58 @@ func TestUndoLastBillWithinWindow(t *testing.T) {
 		t.Fatalf("undo prompt does not name the bill: %q", reply)
 	}
 
+	// A newer draft must survive an undo confirmation.
+	if err := h.manager.Apply(h.turn, func(st *voice.State) error {
+		st.Draft = voice.Draft{Kind: "bill", Lines: []voice.DraftLine{{
+			ItemName: "biscuits", Qty: "1", Unit: "packet", AmountMode: "rate", RatePaise: 2000,
+		}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t)); err != nil {
 		t.Fatal(err)
 	}
 	if h.committer.voided != "inv-1" {
 		t.Fatalf("voided = %q, want inv-1", h.committer.voided)
+	}
+	if st := h.stateOf(t); len(st.Draft.Lines) == 0 {
+		t.Fatal("undo confirmation wiped the newer draft")
+	}
+}
+
+func TestUndoConfirmationExpires(t *testing.T) {
+	h := newHarness(t)
+	h.draftWith(t, "Shyam ka bill 20 packet biscuits 30 rupaye", voice.DraftLine{
+		ItemID: "item-biscuits", ItemName: "biscuits", Qty: "20",
+		Unit: "packet", AmountMode: "rate", RatePaise: 3000,
+	})
+	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.brain.Reply(context.Background(), h.turn, "undo", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.manager.Apply(h.turn, func(st *voice.State) error {
+		st.Committed.LastAt = time.Now().Add(-31 * time.Second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "samay") {
+		t.Fatalf("expired confirmation reply = %q", reply)
+	}
+	if h.committer.voided != "" {
+		t.Fatalf("expired confirmation wrote: %q", h.committer.voided)
+	}
+	if st := h.stateOf(t); st.Pending != nil {
+		t.Fatalf("expired confirmation left a gate: %+v", st.Pending)
 	}
 }
 
@@ -596,6 +643,9 @@ func TestUndoExpiresAfterWindow(t *testing.T) {
 	}
 	if !strings.Contains(reply, "undo") && !strings.Contains(reply, "नहीं") {
 		t.Fatalf("expired undo reply = %q", reply)
+	}
+	if st := h.stateOf(t); st.Pending != nil {
+		t.Fatalf("expired undo left a gate open: %+v", st.Pending)
 	}
 	if h.committer.voided != "" {
 		t.Fatalf("expired undo wrote: %q", h.committer.voided)

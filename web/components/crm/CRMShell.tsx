@@ -326,7 +326,7 @@ export default function CRMShell({ children }: { children: React.ReactNode }) {
         </button>
       </nav>
 
-      <VoiceDock language={me?.business?.voice_language || "en"} />
+      <VoiceDock language={me?.business?.voice_language || "hinglish"} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
     </VoiceContextProvider>

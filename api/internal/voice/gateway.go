@@ -251,6 +251,7 @@ func (g *Gateway) Serve(ctx context.Context, ws *websocket.Conn, info SessionInf
 		return err
 	}
 	if err := s.attachLive(live); err != nil {
+		live.Close()
 		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", err)
 		return err
 	}
@@ -318,7 +319,10 @@ func (s *gwSession) currentLive() stt.LiveSession {
 
 // watchSTT redials when the live recogniser dies. It deliberately follows the
 // new session's error channel after a successful redial.
+const maxSTTRedials = 3
+
 func (s *gwSession) watchSTT(er stt.ErrorReporter) {
+	attempts := 0
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -328,6 +332,20 @@ func (s *gwSession) watchSTT(er stt.ErrorReporter) {
 				return
 			}
 			s.sendError("STT_DISCONNECTED", "Speech recognition dropped. Retrying…", err)
+			if attempts >= maxSTTRedials {
+				s.sendError("STT_UNAVAILABLE", "Speech recognition is unavailable.", err)
+				return
+			}
+			attempts++
+			delay := time.Duration(250*attempts) * time.Millisecond
+			select {
+			case <-time.After(delay):
+			case <-s.ctx.Done():
+				return
+			}
+			if s.ctx.Err() != nil {
+				return
+			}
 			live := s.redialSTT()
 			if live == nil {
 				return
@@ -350,11 +368,17 @@ func (s *gwSession) redialSTT() stt.LiveSession {
 		Keyterms: s.info.Keyterms,
 	})
 	if err != nil {
+		s.mu.Lock()
+		s.live = nil
+		s.mu.Unlock()
 		s.sendError("STT_UNAVAILABLE", "Speech recognition is unavailable.", err)
 		return nil
 	}
 	if err := s.attachLive(live); err != nil {
 		live.Close()
+		s.mu.Lock()
+		s.live = nil
+		s.mu.Unlock()
 		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", err)
 		return nil
 	}
@@ -406,10 +430,8 @@ func (s *gwSession) readLoop() error {
 					s.onFinal(stt.Result{Text: text, Language: s.info.Language})
 				}
 			case "start":
-				// The client may re-announce the session; ids do not change.
-				if msg.Language != "" {
-					s.info.Language = msg.Language
-				}
+				// The language is fixed at dial time from the socket query. A later
+				// start frame must not silently change it without a redial.
 				if msg.Mode == "dictation" {
 					s.mu.Lock()
 					s.dictation = true
@@ -836,7 +858,16 @@ func (s *gwSession) sendError(code, message string, cause error) {
 	if cause != nil {
 		s.g.log().Warn("voice: gateway error", "code", code, "err", cause)
 	}
-	_ = s.sendJSON(map[string]any{"type": "error", "code": code, "message": message})
+	retryable := code == "STT_DISCONNECTED" || code == "STT_UNAVAILABLE" ||
+		code == "TTS_FAILED" || code == "TURN_FAILED"
+	_ = s.sendJSON(map[string]any{
+		"type":       "error",
+		"code":       code,
+		"message":    message,
+		"message_en": message,
+		"message_hi": message,
+		"retryable":  retryable,
+	})
 }
 
 func (s *gwSession) close() {

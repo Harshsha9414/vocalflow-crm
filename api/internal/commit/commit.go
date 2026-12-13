@@ -90,7 +90,12 @@ func (c *Committer) createInvoice(ctx context.Context, req brain.CommitRequest) 
 	}
 
 	snapshot := models.CustomerSnapshot{Name: req.CustomerName}
-	if cust, err := c.repo.CustomerByID(ctx, businessID, customerID); err == nil {
+	cust, err := c.repo.CustomerByID(ctx, businessID, customerID)
+	if err != nil {
+		if !req.Walkin {
+			return nil, fmt.Errorf("commit: customer: %w", err)
+		}
+	} else {
 		snapshot.Name = cust.Name
 		if cust.Phone != nil {
 			snapshot.Phone = *cust.Phone
@@ -462,7 +467,13 @@ func (c *Committer) DeleteCustomer(ctx context.Context, req brain.DeleteRequest)
 	if invoices+payments+ledger > 0 {
 		return brain.ErrCustomerHasHistory
 	}
-	return c.repo.DeleteCustomer(ctx, businessID, customerID, userID)
+	if err := c.repo.DeleteCustomer(ctx, businessID, customerID, userID); err != nil {
+		if errors.Is(err, repo.ErrCustomerHasHistory) {
+			return brain.ErrCustomerHasHistory
+		}
+		return err
+	}
+	return nil
 }
 
 // DeleteItem delegates to the repository, which refuses an item with bills or

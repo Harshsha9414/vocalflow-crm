@@ -228,7 +228,7 @@ export default function VoicePage() {
         setMeta(info);
         const chosen = normalizeLang(m.business?.ui_language);
         setLang(chosen);
-        const voice = m.business?.voice_language || (chosen === "hi" ? "hi" : chosen === "hinglish" ? "hinglish" : "en");
+        const voice = m.business?.voice_language || (chosen === "hi" ? "hi" : "hinglish");
         setSelectedLanguage(voice);
         languageRef.current = voice;
         void refreshRecent();

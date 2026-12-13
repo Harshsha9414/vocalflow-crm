@@ -20,6 +20,9 @@ var (
 	// ErrItemHasHistory blocks item deletion when the item appears in bills
 	// or sales: sold stock is history, not clutter.
 	ErrItemHasHistory = errors.New("repo: item has history")
+	// ErrCustomerHasHistory blocks a customer delete that would orphan bills,
+	// payments or ledger entries. The check runs inside the delete transaction.
+	ErrCustomerHasHistory = errors.New("repo: customer has history")
 	// ErrPaymentVoided reports a double void of the same receipt.
 	ErrPaymentVoided = errors.New("repo: payment already void")
 )

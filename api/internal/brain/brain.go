@@ -368,6 +368,17 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 		}
 		switch out {
 		case Accept:
+			isUndo := strings.HasPrefix(st.Pending.ProposalID, "undo-")
+			if isUndo && (st.Committed == nil || st.Committed.LastAt.IsZero() ||
+				time.Since(st.Committed.LastAt) > 30*time.Second) {
+				if err := b.Manager.Apply(turn, func(s *voice.State) error {
+					s.Pending = nil
+					return nil
+				}); err != nil {
+					return "", err
+				}
+				return "undo ka samay nikal gaya.", nil
+			}
 			var ack string
 			switch st.Pending.Kind {
 			case "customer.delete":
@@ -414,6 +425,14 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				ack = fmt.Sprintf("बिल %s void हो गया।", res.Number)
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
+				if isUndo {
+					s.Pending = nil
+					if s.Committed != nil {
+						s.Committed.LastKind = ""
+						s.Committed.LastAt = time.Time{}
+					}
+					return nil
+				}
 				s.Draft = voice.Draft{}
 				s.Pending = nil
 				return nil

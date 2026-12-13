@@ -55,7 +55,7 @@ const SUGGESTIONS: Record<string, { label: string; command: string }[]> = {
   ],
 };
 
-export default function VoiceDock({ language = "en" }: { language?: string }) {
+export default function VoiceDock({ language = "hinglish" }: { language?: string }) {
   const router = useRouter();
   const { context } = useVoiceContextStore();
   const [open, setOpen] = useState(false);
