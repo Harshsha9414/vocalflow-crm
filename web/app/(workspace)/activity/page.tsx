@@ -25,6 +25,8 @@ export default function ActivityPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     Promise.all([getMe(), api.activity("all", 250)])
@@ -43,6 +45,45 @@ export default function ActivityPage() {
       .catch(() => setError("Could not load activity."))
       .finally(() => setLoading(false));
   }, [router]);
+
+  async function reload() {
+    const res = await api.activity("all", 250);
+    setEvents(res.events ?? []);
+  }
+
+  // Revert undoes one timeline event the way the backend guards allow: a bill is
+  // voided (stock restored), a customer is deleted only when they have no
+  // bills, payments or dues. Bills with payments and customers with history
+  // show a disabled button instead — the repo refuses them regardless.
+  async function revertEvent(event: ActivityEvent) {
+    const sep = event.id.indexOf("-");
+    const kind = sep > 0 ? event.id.slice(0, sep) : "";
+    const target = sep > 0 ? event.id.slice(sep + 1) : "";
+    const label = event.title.split(" · ")[0];
+    if (kind === "inv") {
+      if (!window.confirm(`Revert ${event.title}? The bill will be voided and its stock restored.`)) return;
+    } else if (kind === "cus") {
+      if (!window.confirm(`Remove ${label} permanently? Only customers with no bills, payments or dues can be removed.`)) return;
+    } else {
+      return;
+    }
+    setBusy(event.id);
+    setFlash(null);
+    try {
+      if (kind === "inv") {
+        await api.voidInvoice(target, "reverted from activity");
+        setFlash({ ok: true, text: `${label}'s bill was reverted. Its stock is back in inventory.` });
+      } else {
+        await api.deleteCustomer(target);
+        setFlash({ ok: true, text: `${label} was removed.` });
+      }
+      await reload();
+    } catch (err) {
+      setFlash({ ok: false, text: err instanceof Error ? err.message : "Could not revert." });
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const counts = useMemo(() => {
     const map = new Map<string, number>();
@@ -89,6 +130,16 @@ export default function ActivityPage() {
         }
       />
 
+      {flash && (
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-[12px] ${
+            flash.ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-rose-200 bg-rose-50 text-rose-700"
+          }`}
+        >
+          {flash.text}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: "Bills", value: counts.get("bills") ?? 0, type: "bills" as const, icon: Receipt },
@@ -128,8 +179,8 @@ export default function ActivityPage() {
                   {dayEvents.map((event) => {
                     const Icon = TYPE_ICON[event.type as keyof typeof TYPE_ICON] ?? Activity;
                     return (
-                      <li key={event.id}>
-                        <Link href={event.href} className="crm-row flex items-center gap-3 px-4 py-3 transition">
+                      <li key={event.id} className="crm-row flex items-center gap-3 px-4 py-3">
+                        <Link href={event.href} className="flex min-w-0 flex-1 items-center gap-3 transition">
                           <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${
                             event.tone === "good" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : event.tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800" : event.tone === "accent" ? "border-vermillion/20 bg-vermillion/5 text-vermillion" : "border-crm-line bg-crm-hover text-crm-muted"
                           }`}>
@@ -144,6 +195,24 @@ export default function ActivityPage() {
                             <p className="text-[10px] text-crm-muted">{new Date(event.date).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
                           </div>
                         </Link>
+                        {event.revert ? (
+                          event.revert.enabled ? (
+                            <button
+                              onClick={() => void revertEvent(event)}
+                              disabled={busy === event.id}
+                              className="h-7 shrink-0 rounded border border-crm-line px-2 text-[10px] font-medium text-crm-muted transition hover:border-vermillion/40 hover:text-vermillion disabled:opacity-40"
+                            >
+                              {busy === event.id ? "Reverting…" : "Revert"}
+                            </button>
+                          ) : (
+                            <span
+                              title={event.revert.reason}
+                              className="inline-flex h-7 shrink-0 cursor-not-allowed items-center rounded border border-crm-line px-2 text-[10px] text-crm-muted opacity-50"
+                            >
+                              Revert
+                            </span>
+                          )
+                        ) : null}
                       </li>
                     );
                   })}

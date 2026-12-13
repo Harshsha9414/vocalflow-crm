@@ -1033,6 +1033,54 @@ func TestDeleteCustomerWithHistoryIsBlocked(t *testing.T) {
 	}
 }
 
+// The activity timeline's Revert hints come from CustomerIDsHavingHistory; it
+// must mirror the DeleteCustomer guard exactly: any invoice (even voided),
+// payment or ledger entry (dues or opening balance) blocks deletion.
+func TestCustomerIDsHavingHistoryMirrorsDeleteGuard(t *testing.T) {
+	f := newFixture(t)
+	rp := repo.New(f.db)
+
+	has, err := rp.CustomerIDsHavingHistory(context.Background(), f.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has[f.custID] {
+		t.Fatal("a clean customer was flagged as having history")
+	}
+
+	// A voided bill is still history.
+	mustInsert(t, f.db, "invoices", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "customer_id": f.custID,
+		"number": "VF/H1", "fy": "2026-27", "seq": 1,
+		"receivable_paise": int64(1000), "paid_paise": int64(0), "total_paise": int64(1000),
+		"status": "void", "issued_at": time.Now().UTC(),
+		"customer_snapshot": bson.M{"name": "Shyam"},
+	})
+	has, err = rp.CustomerIDsHavingHistory(context.Background(), f.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has[f.custID] {
+		t.Fatal("a customer with a voided bill was not flagged")
+	}
+
+	// A ledger entry alone (opening balance / dues) also blocks, so the hint
+	// matches what DeleteCustomer will refuse.
+	g := newFixture(t)
+	mustInsert(t, g.db, "ledger_entries", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": g.bizID, "customer_id": g.custID,
+		"entry_type": "debit", "amount_paise": int64(500), "created_at": time.Now().UTC(),
+	})
+	gp := repo.New(g.db)
+	has, err = gp.CustomerIDsHavingHistory(context.Background(), g.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has[g.custID] {
+		t.Fatal("a customer with a ledger entry was not flagged")
+	}
+}
+
 func TestDeleteItemCleanAndGuarded(t *testing.T) {
 	f := newFixture(t)
 

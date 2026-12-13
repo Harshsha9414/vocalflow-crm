@@ -35,9 +35,27 @@ export type Business = {
 };
 
 export type Me = {
-  user: { id: string; email: string; name: string };
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    voice_verification_enabled: boolean;
+    voice_enrolled_at?: string;
+  };
   business: Business | null;
   onboarding: Onboarding;
+};
+
+export type VoiceEnrollResult = {
+  enabled: boolean;
+  enrolled_at: string;
+  chunks_averaged: number;
+};
+
+export type VoiceDisableResult = {
+  enabled: boolean;
+  voiceprint_deleted: boolean;
+  warning?: string;
 };
 
 export type ProviderInfo = {
@@ -57,6 +75,7 @@ export type Meta = {
   silent_mode: boolean;
   demo_mode: boolean;
   refine?: boolean;
+  voice_verification?: { available: boolean };
 };
 
 export type Customer = {
@@ -128,6 +147,7 @@ export type ActivityEvent = {
   href: string;
   amount_paise?: number;
   tone: "neutral" | "good" | "warn" | "accent";
+  revert?: { enabled: boolean; reason?: string };
 };
 
 export type Note = {
@@ -317,6 +337,33 @@ export const api = {
 
   patchBusiness: (body: Record<string, unknown>) =>
     request<Me>("/v1/me/business", { method: "PATCH", body: JSON.stringify(body) }),
+
+  // Multipart upload on its own fetch: the browser must set the
+  // Content-Type boundary itself, so the JSON `request` helper can't be used.
+  enrollVoice: async (blob: Blob, filename: string) => {
+    const form = new FormData();
+    form.append("audio", blob, filename);
+    const res = await fetch(`${API_BASE}/v1/me/voice/enroll`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      body: form,
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = (body as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+      throw new ApiError(
+        res.status,
+        err?.code ?? "UNKNOWN",
+        err?.message ?? "Could not save your voice recording.",
+        err?.details,
+      );
+    }
+    return body as VoiceEnrollResult;
+  },
+
+  disableVoice: () =>
+    request<VoiceDisableResult>("/v1/me/voice", { method: "DELETE" }),
 
   interpretOnboarding: (body: {
     step: Exclude<Step, "done">;

@@ -6,17 +6,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+type revertInfo struct {
+	Enabled bool   `json:"enabled"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 type activityEvent struct {
-	ID          string    `json:"id"`
-	Type        string    `json:"type"`
-	Title       string    `json:"title"`
-	Detail      string    `json:"detail"`
-	Date        time.Time `json:"date"`
-	Href        string    `json:"href"`
-	AmountPaise int64     `json:"amount_paise,omitempty"`
-	Tone        string    `json:"tone"`
+	ID          string      `json:"id"`
+	Type        string      `json:"type"`
+	Title       string      `json:"title"`
+	Detail      string      `json:"detail"`
+	Date        time.Time   `json:"date"`
+	Href        string      `json:"href"`
+	AmountPaise int64       `json:"amount_paise,omitempty"`
+	Tone        string      `json:"tone"`
+	Revert      *revertInfo `json:"revert,omitempty"`
 }
 
 func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +57,20 @@ func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
 		names[c.ID.Hex()] = c.Name
 	}
 
+	// Revert hints must mirror the delete/void guards exactly: a customer with
+	// any invoice, payment or ledger entry (dues or opening balance) cannot be
+	// deleted, and a bill with any payment cannot be voided.
+	history, historyErr := h.repo.CustomerIDsHavingHistory(r.Context(), *user.BusinessID)
+	if historyErr != nil {
+		h.log.Error("activity customer history", "err", historyErr)
+		// The hint check failed: degrade to the conservative blocked state.
+		history = map[primitive.ObjectID]bool{}
+		for _, c := range customers {
+			history[c.ID] = true
+		}
+	}
+	blockedCustomerRevert := &revertInfo{Enabled: false, Reason: "This customer has bills, payments or dues — history is never deleted."}
+
 	events := make([]activityEvent, 0, len(invoices)+len(payments)+len(customers)+len(items)+len(notes))
 	for _, inv := range invoices {
 		tone := "accent"
@@ -60,12 +82,24 @@ func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
 		case "partial":
 			tone = "warn"
 		}
+		// A voided bill has already been reverted: no button. A bill with any
+		// payment (paid or partial) can never be voided; the repo enforces it,
+		// the hint just shows it before the click.
+		var rev *revertInfo
+		switch {
+		case inv.Status == "void":
+		case inv.PaidPaise != 0:
+			rev = &revertInfo{Enabled: false, Reason: "Payment collected on this bill — it cannot be reverted."}
+		default:
+			rev = &revertInfo{Enabled: true}
+		}
 		events = append(events, activityEvent{
 			ID: "inv-" + inv.ID.Hex(), Type: "bills",
 			Title:  inv.CustomerSnapshot.Name + " · " + inv.Number,
 			Detail: "Bill " + inv.Status,
 			Date:   inv.IssuedAt, Href: "/invoices/" + inv.ID.Hex(),
 			AmountPaise: inv.TotalPaise, Tone: tone,
+			Revert: rev,
 		})
 	}
 	for _, p := range payments {
@@ -82,10 +116,15 @@ func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, c := range customers {
+		rev := &revertInfo{Enabled: true}
+		if history[c.ID] {
+			rev = blockedCustomerRevert
+		}
 		events = append(events, activityEvent{
 			ID: "cus-" + c.ID.Hex(), Type: "customers",
 			Title: c.Name, Detail: "Customer added", Date: c.CreatedAt,
 			Href: "/customers/" + c.ID.Hex(), Tone: "neutral",
+			Revert: rev,
 		})
 	}
 	for _, item := range items {

@@ -92,6 +92,26 @@ func (r *Repo) CustomerHistory(ctx context.Context, businessID, customerID primi
 	return invoices, payments, ledger, nil
 }
 
+// CustomerIDsHavingHistory returns the customers that own any invoice, payment
+// or ledger entry — the exact history set DeleteCustomer refuses to delete.
+// The activity timeline uses it to render Revert hints without a per-customer
+// round trip.
+func (r *Repo) CustomerIDsHavingHistory(ctx context.Context, businessID primitive.ObjectID) (map[primitive.ObjectID]bool, error) {
+	out := map[primitive.ObjectID]bool{}
+	for _, coll := range []string{"invoices", "payments", "ledger_entries"} {
+		ids, err := r.db.Collection(coll).Distinct(ctx, "customer_id", bson.M{"business_id": businessID})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if oid, ok := id.(primitive.ObjectID); ok {
+				out[oid] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // DeleteCustomer removes a customer and their plain-text notes. Callers must
 // refuse when CustomerHistory is non-zero; this function is the dumb writer.
 // UpdateCustomer applies an allowlisted patch and writes its audit event in the
