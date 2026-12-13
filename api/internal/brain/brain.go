@@ -945,9 +945,20 @@ func (b *Brain) commit(ctx context.Context, turn *voice.Turn, st voice.State) (s
 // converse is the ReAct loop: the model may read, then write the draft, then
 // speak.
 func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript string, st voice.State, route ai.TurnRoute, routed bool) (string, error) {
-	messages := make([]Message, 0, 3)
-	if working := workingWindow(st); working != "" {
-		messages = append(messages, Message{Role: "system", Content: working})
+	// Tier 1 working memory goes in as real chat turns, not a flattened
+	// summary: the model must see its own previous questions and answers as
+	// part of the conversation, so an utterance like "I want Aman" lands as a
+	// reply to the question it just asked.
+	messages := make([]Message, 0, 3+2*len(st.Recent))
+	rows := st.Recent
+	if len(rows) > memory.MaxTurns {
+		rows = rows[len(rows)-memory.MaxTurns:]
+	}
+	for _, r := range rows {
+		if r.Role != "user" && r.Role != "assistant" {
+			continue
+		}
+		messages = append(messages, Message{Role: r.Role, Content: r.Text})
 	}
 	if routed && route.TurnMode != "" {
 		// The directive sits immediately before the utterance. The static system
@@ -1098,7 +1109,9 @@ func (b *Brain) commitNote(ctx context.Context, turn *voice.Turn, st voice.State
 	return true, nil
 }
 
-// workingWindow renders the bounded Tier 1 turns, newest kept.
+// workingWindow renders the bounded Tier 1 turns as "role: text" lines.
+// The router uses it for routing hints; the model itself now receives the
+// turns as real chat messages in converse.
 func workingWindow(st voice.State) string {
 	turns := make([]memory.Turn, 0, len(st.Recent))
 	for _, r := range st.Recent {
