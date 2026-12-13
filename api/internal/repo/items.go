@@ -48,6 +48,9 @@ func (r *Repo) ItemByID(ctx context.Context, businessID, id primitive.ObjectID) 
 // CreateItemWithMovement writes a brand-new item and its first movement in one
 // transaction, so an item can never exist with no history.
 func (r *Repo) CreateItemWithMovement(ctx context.Context, item *models.Item, mv *models.StockMovement) error {
+	if item.NameNormalized == "" {
+		item.NameNormalized = normalizeName(item.Name)
+	}
 	sess, err := r.db.Client().StartSession()
 	if err != nil {
 		return err

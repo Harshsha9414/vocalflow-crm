@@ -90,7 +90,7 @@ await check("health, readiness and provider modes", async () => {
   assert.equal(r.status, "ok");
   assert.equal(r.stt.available, true);
   const m = await (await fetch(`${API}/v1/meta`)).json();
-  assert.ok(["google", "deepgram", "parakeet", "sarvam"].includes(m.modes.stt.name), `unexpected stt ${m.modes.stt.name}`);
+  assert.strictEqual(m.modes.stt.name, "sarvam", `unexpected stt ${m.modes.stt.name}`);
   assert.equal(m.silent_mode, true);
 });
 

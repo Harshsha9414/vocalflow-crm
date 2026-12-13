@@ -45,20 +45,50 @@ export function mapIndustry(text: string): IndustryId | null {
 }
 
 /**
- * Spoken UPI IDs arrive as "sharma at okaxis" or "sharma dot one at okhdfcbank".
- * This is a conservative normaliser; the user still confirms the result.
+ * Spoken UPI IDs arrive as "sharma at okaxis", "sharma dot one at okhdfcbank",
+ * or even "s h a r m a at o k a x i s". This is a conservative normaliser: it
+ * returns "" whenever it cannot produce a valid VPA, so onboarding asks again
+ * instead of saving a guessed handle. The owner always hears the readback.
  */
 export function normalizeUpi(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\s+at\s+/g, "@")
-    .replace(/\s+(dot|point)\s+/g, ".")
-    .replace(/\s+underscore\s+/g, "_")
-    .replace(/\s+dash\s+/g, "-")
-    .replace(/\bokay\b/g, "ok")
-    .replace(/\s+/g, "")
-    .replace(/[^a-z0-9@._-]/g, "")
-    .replace(/^[._-]+|[._-]+$/g, "");
+  let s = text.toLowerCase().trim();
+  if (!s) return "";
+
+  // Strip the ways people preface the actual ID.
+  s = s.replace(/^(?:my\s+)?upi(?:\s+id)?(?:\s+is)?\s+/i, "");
+  s = s.replace(/^(?:mera|meri)\s+upi(?:\s+id)?\s+/i, "");
+  s = s.replace(/^(?:it|this)\s+is\s+/i, "");
+
+  // Spoken punctuation. "add"/"et" are common STT mishearings of "at".
+  s = s.replace(/\s+(?:at\s+the\s+rate(?:\s+of)?|at\s+rate|at|add|et|एट)\s+/g, "@");
+  s = s.replace(/\s+(?:dot|point|डॉट)\s+/g, ".");
+  s = s.replace(/\s+(?:underscore|under\s+score|अंडरस्कोर)\s+/g, "_");
+  s = s.replace(/\s+(?:dash|hyphen|डैश)\s+/g, "-");
+  s = s.replace(/\s+/g, " ").trim();
+
+  const at = s.indexOf("@");
+  if (at < 0) return "";
+
+  let local = s.slice(0, at).replace(/\s+/g, "");
+  let domain = s.slice(at + 1).trim();
+  domain = domain.split("@")[0];
+  // Drop common trailing filler only when it is a separate word. "okaxis"
+  // must never lose its final "is".
+  domain = domain.replace(/\s+(?:please|thanks|thankyou|thankyouverymuch|haan|hai|is)\s*$/i, "");
+  domain = domain.replace(/\s+/g, "");
+
+  local = local.replace(/[^a-z0-9._-]/g, "").replace(/^[._-]+|[._-]+$/g, "");
+  domain = domain.replace(/[^a-z0-9._-]/g, "").replace(/^[._-]+|[._-]+$/g, "");
+  if (!local || !domain) return "";
+
+  const upi = local + "@" + domain;
+  if (!/^[a-z0-9](?:[a-z0-9._-]{1,255})@[a-z]{2,}$/.test(upi)) return "";
+  return upi;
+}
+
+/** Render a saved VPA for a spoken confirmation. */
+export function spokenUpi(upi: string): string {
+  return upi.replace("@", " at ");
 }
 
 export function titleName(text: string): string {

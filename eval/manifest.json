@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-09T07:16:21Z",
+  "sample_rate": 16000,
+  "count": 20,
+  "clips": [
+    {
+      "id": "bill-01",
+      "file": "bill-01.wav",
+      "category": "bill",
+      "sha256": "5844df396da627a9221b82c72b0ee3e5afe806da71e45e44241018e179b7cf75",
+      "duration_ms": 9688
+    },
+    {
+      "id": "bill-02",
+      "file": "bill-02.wav",
+      "category": "bill",
+      "sha256": "258ad0f31aeae068063918da8bfdabecedbc7659444972f6f5a0bfa0009a3b64",
+      "duration_ms": 6504
+    },
+    {
+      "id": "bill-03",
+      "file": "bill-03.wav",
+      "category": "bill",
+      "sha256": "ba539a04a48196aa20968a7066bd81eea0129a3c72bd998393498840112c630b",
+      "duration_ms": 6544
+    },
+    {
+      "id": "bill-04",
+      "file": "bill-04.wav",
+      "category": "bill",
+      "sha256": "6c0421705c2820be5f4048b8f8e8dfbee4d7d07888977ebe378509318e606e1d",
+      "duration_ms": 7600
+    },
+    {
+      "id": "bill-05",
+      "file": "bill-05.wav",
+      "category": "bill",
+      "sha256": "afb1ea5c7503c5f91dd66621129fad1b764b517080b15a11d42b5078ca6d8e92",
+      "duration_ms": 10168
+    },
+    {
+      "id": "bill-06",
+      "file": "bill-06.wav",
+      "category": "bill",
+      "sha256": "5cb65e33896ad750d62e0936219cc831d5d6088f289dc6982ea2645e0807062d",
+      "duration_ms": 8167
+    },
+    {
+      "id": "pay-01",
+      "file": "pay-01.wav",
+      "category": "payment",
+      "sha256": "6a22c334dbc35edf1822cb332360d27af74ca50ec7dded1b81d90cea9bb477ec",
+      "duration_ms": 6592
+    },
+    {
+      "id": "pay-02",
+      "file": "pay-02.wav",
+      "category": "payment",
+      "sha256": "58c05e2903809a95eac4da9257ad58e001fcebcf37ad4e16360da2cfed7372af",
+      "duration_ms": 7304
+    },
+    {
+      "id": "pay-03",
+      "file": "pay-03.wav",
+      "category": "payment",
+      "sha256": "1b9a2c4f38376fec6373017eccdb7dedc02fccd68e0ecf246cff5d688167cb22",
+      "duration_ms": 4328
+    },
+    {
+      "id": "pay-04",
+      "file": "pay-04.wav",
+      "category": "payment",
+      "sha256": "95d0ea1cac20884545127d2087fadbd14c556d2308854ffc451679c536be1a9d",
+      "duration_ms": 5576
+    },
+    {
+      "id": "query-01",
+      "file": "query-01.wav",
+      "category": "query",
+      "sha256": "099d278ca8c4aa9ecb8a418665f7b3b3c5bb0502b1f48bf5ea534671e21d52d7",
+      "duration_ms": 2952
+    },
+    {
+      "id": "query-02",
+      "file": "query-02.wav",
+      "category": "query",
+      "sha256": "a4ed10707cf004f0afa84e13ab3c1015f5570432859a9f9deef98bb879d90793",
+      "duration_ms": 3896
+    },
+    {
+      "id": "query-03",
+      "file": "query-03.wav",
+      "category": "query",
+      "sha256": "ae40a10880bc36514822fecfdac49aefce35369ee1b1c65356b0b32236bda4f9",
+      "duration_ms": 3472
+    },
+    {
+      "id": "query-04",
+      "file": "query-04.wav",
+      "category": "query",
+      "sha256": "ef978d5be915ef95c5854e6461861351d1cd9b26b808948863bbfcae5d99aa61",
+      "duration_ms": 10152
+    },
+    {
+      "id": "conf-01",
+      "file": "conf-01.wav",
+      "category": "confirm",
+      "sha256": "0db9104faec5ce528e481216b1eae48bad09458e25c56eca7f42bd6f14416c82",
+      "duration_ms": 1992
+    },
+    {
+      "id": "conf-02",
+      "file": "conf-02.wav",
+      "category": "confirm",
+      "sha256": "0b02630e1f56d40b9e138eab79bfc5f721fc4dec17d3eee918377a38bd1535a3",
+      "duration_ms": 2952
+    },
+    {
+      "id": "conf-03",
+      "file": "conf-03.wav",
+      "category": "confirm",
+      "sha256": "57a3b2f6e415bd072569c46bc68cf43cfa696f6ffa0e98d60b9ca2fa1b30dc21",
+      "duration_ms": 4272
+    },
+    {
+      "id": "num-01",
+      "file": "num-01.wav",
+      "category": "number",
+      "sha256": "0f2c8f8b656d41b1443edf9c357a1c219a8e72c2d5d97be3396a6a963fc1e852",
+      "duration_ms": 3136
+    },
+    {
+      "id": "num-02",
+      "file": "num-02.wav",
+      "category": "number",
+      "sha256": "20c4a9bce3a919317980869d5a4530b0ec3a1ed081ccde71fbae4e24ea476ed2",
+      "duration_ms": 5312
+    },
+    {
+      "id": "num-03",
+      "file": "num-03.wav",
+      "category": "number",
+      "sha256": "33038e3a48134f009b15b6d21bbd08a89259122ce187724f6e6cbe0cd183d6b9",
+      "duration_ms": 8167
+    }
+  ]
+}

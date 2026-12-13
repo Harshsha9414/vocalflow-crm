@@ -4,14 +4,30 @@ import (
 	"context"
 	"net/http"
 	"time"
-
-	"vocalflow/api/internal/ai"
 )
 
 func (h *Handlers) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+// voiceStats is intentionally unauthenticated and PII-free: it exposes only
+// process counters so a post-deploy check is one curl. The API is bound to
+// loopback by default.
+func (h *Handlers) voiceStats(w http.ResponseWriter, _ *http.Request) {
+	stats := map[string]int64{
+		"active_sessions": 0,
+		"turns_completed": 0,
+		"turns_barge_in":  0,
+		"stt_reconnects":  0,
+		"tts_errors":      0,
+	}
+	if h.gateway != nil {
+		stats = h.gateway.Stats()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, stats)
 }
 
 func (h *Handlers) readyz(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +66,7 @@ func (h *Handlers) meta(w http.ResponseWriter, _ *http.Request) {
 		"env":         h.cfg.Env,
 		"modes":       h.modes,
 		"silent_mode": h.modes.SilentMode(),
-		"demo_mode":   h.modes.STT.Name == ai.STTLocal,
+		"demo_mode":   !h.modes.STT.Available,
 		"refine":      h.cfg.LLMRefine && h.llm != nil && h.llm.Available(),
 	})
 }

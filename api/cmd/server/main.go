@@ -14,12 +14,27 @@ import (
 	"time"
 
 	"vocalflow/api/internal/ai"
+	"vocalflow/api/internal/brain"
+	"vocalflow/api/internal/commit"
 	"vocalflow/api/internal/config"
 	"vocalflow/api/internal/httpapi"
+	"vocalflow/api/internal/memory"
 	"vocalflow/api/internal/migrate"
+	"vocalflow/api/internal/repo"
 	"vocalflow/api/internal/store"
 	"vocalflow/api/internal/stt"
+	"vocalflow/api/internal/tools"
+	"vocalflow/api/internal/tts"
+	"vocalflow/api/internal/voice"
 )
+
+// sarvamModelName keeps the reported model aligned with the requested one.
+func sarvamModelName(model string) string {
+	if strings.TrimSpace(model) != "" {
+		return model
+	}
+	return stt.DefaultSarvamModel
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
@@ -93,7 +108,62 @@ func main() {
 
 	logger.Info("startup complete", "ms", time.Since(startedAt).Milliseconds())
 
-	handler := httpapi.New(cfg, db, rdb, modes, transcriber, llm, logger)
+	var opts []httpapi.Option
+	{ // the streaming gateway is the only voice path
+		if live, ok := transcriber.(stt.LiveTranscriber); ok {
+			echoGate := cfg.VoiceEchoGate
+			mgr := voice.NewManager(voice.NewRedisStore(rdb, 30*time.Minute))
+
+			// Semantic memory: Mongo store, Gemini embeddings. If the embedder is
+			// unconfigured the engine still works and simply retrieves nothing.
+			memStore := memory.NewMongoStore(db)
+			if err := memStore.EnsureIndexes(context.Background()); err != nil {
+				logger.Warn("memory: index setup failed", "err", err)
+			}
+
+			var responder voice.Responder = voice.TemplateResponder{}
+			if groq := brain.NewGroqChatFromEnv(); groq.Available() {
+				rp := repo.New(db)
+				gate := &brain.DecisionGate{Client: ai.NewDecisionsFromEnv()}
+
+				memEngine := memory.NewEngine(memStore, ai.NewEmbeddingsFromEnv())
+
+				candidate := &brain.Brain{
+					Registry:  &tools.Registry{CRM: tools.NewRepoCRM(rp), Manager: mgr, Entity: gate},
+					Chat:      groq,
+					Gate:      gate,
+					Committer: commit.New(rp, commit.Config{}),
+					Manager:   mgr,
+					Memory:    memEngine,
+					Summaries: memStore,
+					Router:    gate,
+				}
+				if err := candidate.Validate(); err != nil {
+					logger.Warn("voice: brain not ready; using the template responder", "err", err)
+				} else {
+					responder = candidate
+					logger.Info("voice: conversational brain enabled", "model", groq.Model)
+				}
+			}
+
+			opts = append(opts, httpapi.WithGateway(&voice.Gateway{
+				Manager:          mgr,
+				STT:              live,
+				TTS:              tts.NewClient(cfg.SarvamAPIKey, cfg.SarvamTTSModel),
+				Reply:            responder,
+				Log:              logger,
+				EchoGate:         &echoGate,
+				SessionSummaries: memStore,
+				Metrics:          voice.NewMetrics(),
+			}))
+			logger.Info("voice: conversational gateway enabled", "echo_gate", echoGate)
+		} else {
+			logger.Error("voice: the transcriber cannot stream; the voice socket is unavailable")
+		}
+	}
+
+	opts = append(opts, httpapi.WithDecisions(ai.NewDecisionsFromEnv()))
+	handler := httpapi.New(cfg, db, rdb, modes, transcriber, llm, logger, opts...)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,
@@ -126,131 +196,22 @@ func main() {
 	}
 }
 
-// buildSTT applies the documented fallback chain and returns a provider that is
-// honest about whether it can actually serve audio right now.
-//
-// Priority: Google > Deepgram > Sarvam > local Parakeet. The local model is
-// loaded even when a remote provider is primary. A mistyped/revoked remote
-// key then degrades down the chain instead of failing every turn.
+// buildSTT constructs the speech recogniser. Sarvam is the only provider, so
+// there is no fallback chain left to fold: either the key is present and every
+// turn is transcribed, or speech input is disabled with a clear reason.
 func buildSTT(cfg config.Config, log *slog.Logger) (stt.Transcriber, ai.ProviderInfo) {
-	type candidate struct {
-		transcriber stt.Transcriber
-		info        ai.ProviderInfo
-		name        string
+	info := ai.Resolve(cfg).STT
+	if strings.TrimSpace(cfg.SarvamAPIKey) == "" {
+		log.Warn("stt: SARVAM_API_KEY not set; voice input is disabled (typed turns still work)")
+		return stt.Disabled{Reason: "SARVAM_API_KEY is not set"}, info
 	}
-	var chain []candidate
-	want := func(name string) bool {
-		return cfg.STTProvider == "auto" || cfg.STTProvider == name
-	}
-
-	if want(ai.STTGoogle) && cfg.GoogleSTTAPIKey != "" {
-		g := stt.NewGoogle(cfg.GoogleSTTAPIKey, cfg.GoogleSTTModel)
-		probeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		probeErr := g.Validate(probeCtx)
-		cancel()
-		switch {
-		case probeErr == nil:
-			log.Info("stt: google configured", "model", cfg.GoogleSTTModel)
-			chain = append(chain, candidate{g, ai.ProviderInfo{
-				Name: ai.STTGoogle, Available: true,
-				Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-				Model: cfg.GoogleSTTModel,
-			}, "google"})
-		case errors.Is(probeErr, stt.ErrAuth):
-			log.Error("stt: google key rejected; trying the next provider", "err", probeErr)
-		default:
-			log.Warn("stt: google validation failed; keeping it with fallbacks", "err", probeErr)
-			chain = append(chain, candidate{g, ai.ProviderInfo{
-				Name: ai.STTGoogle, Available: true,
-				Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-				Model: cfg.GoogleSTTModel,
-			}, "google"})
-		}
-	}
-
-	if cfg.STTProvider != "local" && cfg.STTProvider != "moonshine" && cfg.STTProvider != "parakeet" {
-		switch {
-		case want(ai.STTDeepgram) && cfg.DeepgramAPIKey != "":
-			dg := stt.NewDeepgram(cfg.DeepgramAPIKey, cfg.DeepgramModel)
-			probeCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			probeErr := dg.Validate(probeCtx)
-			cancel()
-			switch {
-			case probeErr == nil:
-				log.Info("stt: deepgram configured", "model", cfg.DeepgramModel)
-				chain = append(chain, candidate{dg, ai.ProviderInfo{
-					Name: ai.STTDeepgram, Available: true,
-					Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-					Model: cfg.DeepgramModel,
-				}, "deepgram"})
-			case errors.Is(probeErr, stt.ErrAuth):
-				log.Error("stt: deepgram key rejected; trying the next provider", "err", probeErr)
-			default:
-				log.Warn("stt: deepgram validation failed; keeping it with fallbacks", "err", probeErr)
-				chain = append(chain, candidate{dg, ai.ProviderInfo{
-					Name: ai.STTDeepgram, Available: true,
-					Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-					Model: cfg.DeepgramModel,
-				}, "deepgram"})
-			}
-		case want(ai.STTSarvam) && cfg.SarvamAPIKey != "":
-			log.Info("stt: sarvam configured")
-			chain = append(chain, candidate{stt.NewSarvam(cfg.SarvamAPIKey), ai.ProviderInfo{
-				Name: ai.STTSarvam, Available: true,
-				Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-				Model: "saarika:v2",
-			}, "sarvam"})
-		}
-	}
-
-	if cfg.STTProvider == "local" || cfg.STTProvider == "moonshine" || cfg.STTProvider == "parakeet" || len(chain) == 0 || chain[len(chain)-1].name != "parakeet" {
-		local, localErr := stt.NewParakeet(cfg.ModelDir, 2)
-		if localErr == nil {
-			local.Warmup()
-			log.Info("stt: parakeet loaded", "dir", cfg.ModelDir)
-			chain = append(chain, candidate{local, ai.ProviderInfo{
-				Name: ai.STTLocal, Available: true,
-				Languages: []string{"en"}, DefaultLanguage: "en",
-				Model: "parakeet-tdt-0.6b-v2-int8",
-			}, "parakeet"})
-		} else {
-			log.Warn("stt: parakeet unavailable", "err", localErr, "dir", cfg.ModelDir)
-		}
-	}
-
-	if len(chain) == 0 {
-		if cfg.SarvamAPIKey != "" {
-			info := ai.ProviderInfo{
-				Name: ai.STTSarvam, Available: true,
-				Languages: []string{"en", "hi", "hinglish"}, DefaultLanguage: "en",
-				Model: "saarika:v2",
-			}
-			return stt.NewSarvam(cfg.SarvamAPIKey), info
-		}
-		return stt.Disabled{Reason: "no local model and no remote STT key"},
-			ai.ProviderInfo{Name: ai.STTLocal, Available: false, Reason: "model not loaded", Languages: []string{"en"}}
-	}
-
-	// Fold the chain right: each provider falls back to everything below it.
-	var t stt.Transcriber = chain[len(chain)-1].transcriber
-	for i := len(chain) - 2; i >= 0; i-- {
-		t = &stt.Fallback{
-			Primary:   chain[i].transcriber,
-			Secondary: t,
-			OnFallback: func(err error) {
-				log.Warn("stt: provider failed; used next fallback", "err", err)
-			},
-		}
-	}
-	info := chain[0].info
-	if len(chain) > 1 {
-		names := make([]string, 0, len(chain)-1)
-		for _, c := range chain[1:] {
-			names = append(names, c.name)
-		}
-		info.Reason = "fallbacks ready: " + strings.Join(names, " > ")
-	}
-	return t, info
+	// The realtime recogniser is the only path. It embeds the batch client, so a
+	// one-shot turn still has a fallback without a second provider.
+	log.Info("stt: sarvam realtime configured", "model", info.Model, "mode", cfg.SarvamLiveMode)
+	return stt.NewSarvamLive(cfg.SarvamAPIKey, cfg.SarvamModel, stt.SarvamLiveConfig{
+		Mode:      cfg.SarvamLiveMode,
+		SilenceMS: cfg.SarvamSilenceMS,
+	}), info
 }
 
 // healthcheck is a tiny subcommand used by the container healthcheck. It avoids

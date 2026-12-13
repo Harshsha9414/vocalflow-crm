@@ -1,3 +1,13 @@
+import {
+  AudioQueue,
+  LinkController,
+  TurnTracker,
+  bargeIn,
+  dropSocketAudio,
+  handleServerFrame,
+  type AudioSink,
+  type ServerFrame,
+} from "./voiceStream";
 export type ProviderInfo = {
   name: string;
   available: boolean;
@@ -17,6 +27,7 @@ export type ReadyEvent = {
 
 export type TranscriptEvent = {
   type: "transcript";
+  turn_seq?: number;
   text: string;
   confidence: number;
   language: string;
@@ -95,25 +106,6 @@ export type PaymentRecord = {
   balance_after: number;
 };
 
-export type AnswerEvent = {
-  type: "answer";
-  kind: string;
-  customer?: { id: string; name: string };
-  item?: { id: string; name: string };
-  balance_paise?: number;
-  advance_paise?: number;
-  period?: string;
-  label_hi?: string;
-  total_paise?: number;
-  count?: number;
-  qty?: number;
-  unit?: string;
-  low?: boolean;
-  items?: { name: string; qty: number; unit: string }[];
-  speech_hi: string;
-  speech_en: string;
-};
-
 export type InvoiceRecord = {
   customer_id: string;
   customer_name: string;
@@ -133,34 +125,12 @@ export type InvoiceRecord = {
   warnings?: string[];
 };
 
-export type ProposalEvent = {
-  type: "proposal";
-  proposal_id: string;
-  intent: string;
-  record: CustomerRecord | StockRecord | InvoiceRecord | PaymentRecord;
-  warnings: string[];
-  readback_hi: string;
-  readback_en: string;
-  expires_in_secs: number;
-};
-
-export type ClarifyOption = { id: string; label_hi: string; label_en: string };
-
 export type CommittedEvent = {
   type: "committed";
   proposal_id: string;
   entity: { kind: string; id: string; name: string; number?: string };
   message_hi: string;
   message_en: string;
-};
-
-export type ClarifyEvent = {
-  type: "clarify";
-  question_hi: string;
-  question_en: string;
-  options: ClarifyOption[];
-  attempts?: number;
-  escalate?: boolean;
 };
 
 export type ErrorEvent = {
@@ -181,23 +151,35 @@ export type ListeningEvent = {
 };
 export type PongEvent = { type: "pong"; t: number };
 
+/** Gateway state frames: they drive the assistant indicator and barge-in. */
+export type StreamStateEvent =
+  | { type: "speaking"; turn_seq?: number }
+  | { type: "idle"; turn_seq?: number }
+  | { type: "interrupted"; turn_seq?: number }
+  | { type: "reconnecting"; attempt?: number };
+
 export type ServerEvent =
-  | AnswerEvent
+  | StreamStateEvent
   | DraftEvent
   | ReadyEvent
   | TranscriptEvent
-  | ProposalEvent
   | CommittedEvent
-  | ClarifyEvent
   | ErrorEvent
   | ListeningEvent
   | PongEvent;
 
 type Listener = (event: ServerEvent) => void;
 
-export function voiceURL(): string {
+export type VoiceMode = "conversation" | "dictation";
+
+export function voiceURL(sessionID?: string, mode: VoiceMode = "conversation"): string {
   const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
-  return `${base.replace(/^http/, "ws")}/ws/voice`;
+  const url = `${base.replace(/^http/, "ws")}/ws/voice`;
+  const params = new URLSearchParams();
+  if (sessionID) params.set("session_id", sessionID);
+  if (mode === "dictation") params.set("mode", "dictation");
+  const query = params.toString();
+  return query ? `${url}?${query}` : url;
 }
 
 export function voiceSessionID(): string {
@@ -275,25 +257,96 @@ export function clearVoiceDebugLog() {
   });
 }
 
+/**
+ * Gapless PCM playback: chunks are scheduled back to back on the audio clock so
+ * consecutive 8 KB frames and consecutive sentences join without clicks.
+ */
+class WebAudioSink implements AudioSink {
+  private ctx: AudioContext | null = null;
+  private next = 0;
+  private sources: AudioBufferSourceNode[] = [];
+
+  play(pcm: Uint8Array, sampleRate: number): void {
+    const ctx = this.context();
+    const count = Math.floor(pcm.length / 2);
+    const samples = new Float32Array(count);
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
+
+    const buffer = ctx.createBuffer(1, count, sampleRate);
+    buffer.copyToChannel(samples, 0);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+
+    const start = Math.max(ctx.currentTime, this.next);
+    src.start(start);
+    this.next = start + buffer.duration;
+
+    src.onended = () => { this.sources = this.sources.filter((s) => s !== src); };
+    this.sources.push(src);
+  }
+
+  stop(): void {
+    for (const src of this.sources) {
+      try { src.stop(); } catch { /* already stopped */ }
+    }
+    this.sources = [];
+    this.next = 0;
+  }
+
+  private context(): AudioContext {
+    if (!this.ctx) this.ctx = new AudioContext();
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+    return this.ctx;
+  }
+}
+
+const STREAM_FRAMES = new Set([
+  "audio", "partial", "final", "speaking", "idle", "interrupted", "flush_audio",
+]);
+
 export class VoiceSocket {
+  private tracker = new TurnTracker();
+  private sink = new WebAudioSink();
+  private queue = new AudioQueue(this.sink, this.tracker);
+
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private connecting: Promise<void> | null = null;
   private ready = false;
   private closedByUs = false;
+  private sessionID = "";
+  private link = new LinkController();
+  private reconnectTimer: number | null = null;
+  private mode: VoiceMode;
+
+  constructor(mode: VoiceMode = "conversation") {
+    this.mode = mode;
+  }
 
   connect(): Promise<void> {
     if (this.ready) return Promise.resolve();
     if (this.connecting) return this.connecting;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.closedByUs = false;
 
     this.connecting = new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(voiceURL());
+      let settled = false;
+      const ws = new WebSocket(voiceURL(this.sessionID || undefined, this.mode));
       ws.binaryType = "arraybuffer";
       this.ws = ws;
 
       const timer = window.setTimeout(() => {
         ws.close();
-        reject(new Error("Voice connection timed out"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("Voice connection timed out"));
+        }
       }, 10000);
 
       ws.onmessage = (ev) => {
@@ -305,29 +358,76 @@ export class VoiceSocket {
         }
         if (event.type === "ready") {
           window.clearTimeout(timer);
+          const resumed = this.link.status === "reconnecting";
           this.ready = true;
-          resolve();
+          this.sessionID = event.session_id || this.sessionID;
+          this.link.ready();
+          if (resumed) dropSocketAudio(this.tracker, this.queue);
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
         }
+
+        // Streaming gateway frames are applied here: audio goes to the gapless
+        // queue, captions and state become the same events the UI already
+        // consumes. Legacy frames fall through untouched.
+        if (STREAM_FRAMES.has(event.type)) {
+          handleServerFrame(event as unknown as ServerFrame, this.tracker, this.queue, {
+            onPartial: (text, seq) =>
+              this.emit({ type: "transcript", text, interim: true, turn_seq: seq } as unknown as ServerEvent),
+            onFinal: (text, seq) =>
+              this.emit({ type: "transcript", text, interim: false, turn_seq: seq } as unknown as ServerEvent),
+            onSpeaking: () => this.emit({ type: "speaking" } as unknown as ServerEvent),
+            onIdle: () => this.emit({ type: "idle" } as unknown as ServerEvent),
+            onInterrupted: () => this.emit({ type: "interrupted" } as unknown as ServerEvent),
+          });
+          return;
+        }
+
         this.emit(event);
       };
 
       ws.onerror = () => {
         window.clearTimeout(timer);
-        reject(new Error("Voice connection failed"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("Voice connection failed"));
+        }
       };
 
       ws.onclose = () => {
+        window.clearTimeout(timer);
         this.ready = false;
         this.connecting = null;
-        if (!this.closedByUs) {
+        this.ws = null;
+        if (!settled) {
+          settled = true;
+          reject(new Error("Voice connection closed"));
+        }
+        if (this.closedByUs) return;
+
+        // Nothing from the dead socket may play or be replayed after reconnect.
+        dropSocketAudio(this.tracker, this.queue);
+
+        const delay = this.link.disconnect();
+        if (delay === null) {
           this.emit({
             type: "error",
             code: "SOCKET_CLOSED",
-            message_hi: "कनेक्शन टूट गया।",
-            message_en: "Connection lost. Reconnect.",
+            message_hi: "कनेक्शन बार-बार टूट रहा है। दोबारा कोशिश कीजिए।",
+            message_en: "Could not reconnect. Try again.",
             retryable: true,
           });
+          return;
         }
+        this.emit({ type: "reconnecting", attempt: this.link.retries } as unknown as ServerEvent);
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          void this.connect().catch(() => {
+            /* the next onclose schedules the following attempt */
+          });
+        }, delay);
       };
     });
 
@@ -378,8 +478,22 @@ export class VoiceSocket {
     }
   }
 
+  /** Stop local playback and tell the gateway the owner is speaking. */
+  bargeInNow() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    bargeIn(this.tracker, this.queue, (frame) => this.ws?.send(JSON.stringify(frame)));
+  }
+
   close() {
     this.closedByUs = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.link.reset();
+    dropSocketAudio(this.tracker, this.queue);
+    this.tracker.reset();
+    this.sessionID = "";
     this.ws?.close();
     this.ws = null;
     this.ready = false;
@@ -392,9 +506,7 @@ export class VoiceSocket {
       const summary =
         event.type === "transcript"
           ? String(e["text"] ?? "").slice(0, 120)
-          : event.type === "proposal"
-            ? String(e["intent"] ?? "")
-            : event.type === "error"
+          : event.type === "error"
               ? String(e["code"] ?? "")
               : event.type;
       recordVoiceDebug("down", event.type, summary, event);
@@ -405,7 +517,7 @@ export class VoiceSocket {
 
 /**
  * Peak-normalize one VAD-gated utterance so quiet/far-mic speech still hits
- * Deepgram at full scale. Silence-guarded: near-zero input passes through
+ * the recogniser at full scale. Silence-guarded: near-zero input passes through
  * untouched instead of amplifying noise.
  */
 function normalizeUtterance(audio: Float32Array): Float32Array {

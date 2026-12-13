@@ -13,19 +13,30 @@ import (
 	"time"
 )
 
+// DefaultSarvamModel is the current batch transcription model. saarika:v2 was
+// retired by Sarvam; the API rejects it with a deprecation error. The streaming
+// session for the conversational path is a separate implementation, so this
+// model only covers the one-shot turn.
+const DefaultSarvamModel = "saaras:v4"
+
 // Sarvam is the Indian-language path: Hindi, English and Hinglish. It is called
 // per utterance (not true streaming) in the MVP; partials are a later
 // optimisation, and the interface is shaped so they can be added without
 // touching the turn manager.
 type Sarvam struct {
 	apiKey  string
+	model   string
 	client  *http.Client
 	baseURL string
 }
 
-func NewSarvam(apiKey string) *Sarvam {
+func NewSarvam(apiKey, model string) *Sarvam {
+	if strings.TrimSpace(model) == "" {
+		model = DefaultSarvamModel
+	}
 	return &Sarvam{
 		apiKey:  apiKey,
+		model:   model,
 		client:  &http.Client{Timeout: 15 * time.Second},
 		baseURL: "https://api.sarvam.ai/speech-to-text",
 	}
@@ -54,7 +65,7 @@ func (s *Sarvam) Transcribe(ctx context.Context, req Request) (Result, error) {
 	if _, err := part.Write(encodeWAV(req.PCM, req.SampleRate)); err != nil {
 		return Result{}, err
 	}
-	_ = mw.WriteField("model", "saarika:v2")
+	_ = mw.WriteField("model", s.model)
 	_ = mw.WriteField("language_code", sarvamLanguage(req.Language))
 	if err := mw.Close(); err != nil {
 		return Result{}, err

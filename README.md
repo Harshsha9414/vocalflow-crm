@@ -85,7 +85,7 @@ Vocalflow is a small-business CRM with a voice turn machine in front of it. The 
 - **Voice everywhere** — a floating mic on every authenticated page, with page-aware context.
 
 The UI is **English-first**. Hindi/Hinglish UI copy is available on key screens. Hindi/Hinglish
-**speech** requires a valid Google, Deepgram or Sarvam key; the bundled local recognizer is English-only.
+**speech** requires `SARVAM_API_KEY`; without it, voice input is disabled and typed entry still works.
 
 ---
 
@@ -121,10 +121,11 @@ These rules explain most of the implementation choices:
 4. **The LLM is not an arithmetic engine.** The deterministic Go parser is the first choice. Groq/Qwen
    is used to clean a transcript and, only when the parser is unsure, to extract structured intent.
    Any model-produced money value is discarded unless the same number appears in the transcript.
-5. **The local path must work without keys.** The stack boots with no `.env`, uses Parakeet local STT,
-   silent mode for speech output, and the deterministic parser.
-6. **A bad provider must not brick the shop.** A rejected remote STT key falls back to English local
-   recognition. A failed LLM falls back to deterministic parsing. A failed TTS simply skips audio.
+5. **Sarvam is the only speech provider.** With `SARVAM_API_KEY` set, speech is transcribed and
+   spoken in Hindi, Hinglish and English. Without it the API still boots, voice input is disabled
+   with a clear reason, and typed turns, REST and the ledger are unaffected.
+6. **A bad provider must not brick the shop.** A rejected Sarvam key disables voice input instead of
+   failing typed turns. A failed LLM falls back to deterministic parsing. A failed TTS skips audio.
 7. **Records are immutable and corrections are additive.** Bills are voided, not deleted. Stock and
    ledger entries are append-only; corrections are reversing entries.
 8. **Every query is tenant-scoped.** Business ID always comes from the authenticated session, never
@@ -311,7 +312,7 @@ The full-page voice surface includes:
 - invoice draft table;
 - answer cards for stock/sales/balance questions;
 - recent customers for quick context;
-- provider badges (Google Live/Parakeet/Deepgram/Sarvam, deterministic/cloud LLM);
+- provider badges (Sarvam, deterministic/cloud LLM);
 - recovery panel after repeated failures.
 
 The floating voice dock on every other page is the compact version of the same turn machine.
@@ -339,9 +340,8 @@ The browser only sends audio after the user starts a turn. VAD detects the end o
 2. **Check Origin** because WebSockets bypass normal CORS.
 3. **Resolve page context** (customer, bill, item) against that user’s business.
 4. **Buffer audio** for the turn.
-5. **Transcribe** with streaming Gemini Live when its key validates (audio streams up as
-   spoken, with live interim captions), otherwise the buffered turn runs down Deepgram →
-   Sarvam → local Parakeet (or the forced provider).
+5. **Transcribe** with Sarvam. The conversational path uses the streaming socket; the one-shot
+   path posts the utterance as a WAV and waits for the transcript.
 6. **Parse** with the deterministic Go NLU first.
 7. **Refine** with the cloud LLM only if the parser is unknown/low-confidence and `LLM_REFINE=true`.
 8. **Extract** with the LLM only if the raw/refined parse is still unknown or low-confidence.
@@ -465,7 +465,8 @@ Sham / Shyam / श्याम resolve against the one customer list:
    resolves; several become a “which one?” question.
 4. **Warning before duplicates** — adding “Sham” when “Shyam” exists shows a similar-name warning
    on the confirmation card instead of silently creating a second customer.
-5. **ASR bias** — your item and customer names are sent to Deepgram as keyterms every turn, so the
+5. **ASR bias** — your item and customer names are sent to Sarvam as keyterms on every streaming
+   session, so the
    recognizer prefers the spellings you actually use.
 
 Nothing here depends on luck: the same business vocabulary deterministically produces the same
@@ -477,31 +478,20 @@ record, whichever accent or script the transcript arrives in.
 
 ### 6.1 Speech-to-text
 
-Resolution order with `STT_PROVIDER=auto`:
+Sarvam is the only speech provider. `SARVAM_API_KEY` enables it; there is no fallback chain.
 
-1. **Google Gemini Live transcription (streaming)** if `GOOGLE_STT_API_KEY` (or `GOOGLE_API_KEY`)
-   is set. Uses the `gemini-3.5-transcribe-live` model over a WebSocket: audio streams up as it is
-   spoken (with interim captions), and a finalized transcript completes each turn. Language is
-   auto-detected per utterance (Hindi/English code-switching included) and shop vocabulary is
-   sent as `custom_vocabulary` on every session. A rejected key logs an error and the chain moves
-   to Deepgram.
-2. **Deepgram Nova-3** if `DEEPGRAM_API_KEY` is set. Hindi/Hinglish turns are sent as
-   `language=multi` with `en`+`hi` hints, plus domain keyterms (shop words, staple
-   transliterations, and the business's own item/customer names) so "stock" is not heard as
-   "stalk" and "Gehu" is not heard as "Gheeun". A rejected key moves the chain on.
-3. **Sarvam Saarika v2** if `SARVAM_API_KEY` is set and nothing above is available.
-4. **Local Parakeet TDT 0.6B v2 int8** if no key is available, or if every remote provider fails
-   during a turn. English-only.
+- **Batch turn (shipped):** one WAV per utterance to `POST /speech-to-text` with
+  `model=saaras:v4`. `language_code=unknown` lets Sarvam auto-detect Hindi/Hinglish/English per
+  utterance. Measured at ~500 ms for a 4.5 s clip.
+- **Streaming session (conversational path):** `saaras:v3-realtime` over the WebSocket with code-mix
+  mode and VAD signals, so barge-in works. Keyterms (shop words plus this business's item and
+  customer names) are pushed at session start, so `gehu` does not arrive as `gheeun`.
+- `saarika:v2` is retired by Sarvam and is rejected with a deprecation error. `SARVAM_MODEL`
+  overrides the model without a rebuild.
 
-Set `STT_PROVIDER=google` (or `deepgram` / `sarvam` / `local`) to pin one provider for testing.
-
-The local model is English-only. The UI only advertises Hindi/Hinglish in `GET /v1/meta` when the
-active provider advertises those languages. If a user selects Hindi and only local is available, the
-turn returns `LANGUAGE_UNAVAILABLE` and asks them to speak English.
-
-A remote provider is wrapped in a `Fallback` recognizer: a bad key, network failure or provider
-outage does not prevent the owner from recording a sale. `ErrNoSpeech` and
-`ErrLanguageUnsupported` are not retried on the fallback because retrying cannot help.
+Without a key the API still boots: `/v1/meta` reports `modes.stt.name=sarvam` with
+`available=false`, and a voice turn returns `SPEECH_UNAVAILABLE` telling the owner to type. Typed
+turns, REST and the ledger are unaffected.
 
 ### 6.2 LLM cleanup and extraction
 
@@ -547,13 +537,13 @@ local path.
 
 ### 6.4 Mode summary
 
-| Capability | No keys | With remote keys |
+| Capability | No `SARVAM_API_KEY` | With keys |
 |---|---|---|
-| Speech → text | Parakeet local, English | Google Live / Deepgram / Sarvam, Hindi/Hinglish + English |
+| Speech → text | Disabled (`SPEECH_UNAVAILABLE`) | Sarvam, Hindi/Hinglish/English |
 | Transcript cleanup | Deterministic only | Groq/Qwen cleanup when configured |
 | Structured fallback | Deterministic only | Groq/Qwen JSON extraction |
-| Spoken prompts | Silent by default | Browser speech when enabled; Sarvam placeholder |
-| Internet needed | No | Yes for remote providers |
+| Spoken prompts | Silent by default | Browser speech when enabled; Sarvam TTS is the target path |
+| Internet needed | No (typed/REST) | Yes for speech |
 | Data model/flows | Identical | Identical |
 
 ---
@@ -820,6 +810,14 @@ second public REST invoice/payment creation path.
 
 Endpoint: `GET /ws/voice` upgraded to WebSocket.
 
+> The authenticated socket is always served by the conversational gateway:
+> partial and final transcripts, streamed reply audio tagged with `turn_seq`,
+> `flush_audio` on barge-in, and a typed `text` escape hatch. The legacy NLU
+> path and the `SARVAM_STREAMING` flag are removed. See
+> `docs/12-CUTOVER-RUNBOOK.md` for the frame contract and cutover notes. Some
+> sections below still describe the older typed message set; the gateway accepts
+> `text`, `start`, `stop`, `ping` and `barge_in`.
+
 Auth and origin are checked before the upgrade. There is no token in the query string.
 
 ### 11.1 Client → server
@@ -909,7 +907,7 @@ inventory writes require `confirm`; a plain-text note is saved immediately.
 
 Production containers run compiled artifacts:
 
-- API: Debian slim, non-root `app` user, compiled Go binary, CGO for Parakeet/sherpa-onnx.
+- API: Debian slim, non-root `app` user, compiled Go binary — no CGO and no local model.
 - Web: Node 22 Alpine, non-root `web` user, Next.js standalone output, no `next dev`.
 - Mongo and Redis publish no host ports.
 - The optional llama.cpp profile is not started by default.
@@ -921,12 +919,12 @@ Production containers run compiled artifacts:
 ### 13.1 Prerequisites
 
 - Docker Desktop or Docker Engine with Compose v2.
-- ~8 GB free disk for the images and the baked Parakeet model.
+- ~2 GB free disk for the images.
 - Chrome for the microphone path. Safari/Firefox may work for typed flows but are not the target.
 - For local microphone: use `http://localhost:3000` (localhost is a secure context) or HTTPS. A bare
   LAN IP will not get microphone permission.
 
-### 13.2 Zero-config local mode
+### 13.2 Local mode
 
 ```bash
 git clone <repo>
@@ -936,17 +934,19 @@ docker compose up --build
 
 Open **http://localhost:3000**.
 
-With no `.env`:
+The API now starts only when the conversational voice stack is configured. At
+minimum, provide:
 
-- `APP_ENV=development`;
-- local Parakeet STT, English only;
-- silent mode (no spoken prompts);
-- deterministic parser;
-- no provider keys;
-- Mongo and Redis initialized automatically.
+- `SARVAM_API_KEY` — realtime STT and streaming TTS;
+- `GROQ_API_KEY` (or `LLM_API_KEY`) — the tool-calling brain;
+- `LLM_MODEL=openai/gpt-oss-120b` — the Groq model; there is no separate
+  `GROQ_MODEL` variable;
+- `SARVAM_TTS_SPEAKER_HI` / `SARVAM_TTS_SPEAKER_EN` — optional, defaulting to
+  `sanchita_hi_assistant` / `simran_en_customer`.
 
-The first build downloads the Parakeet model into the API image. The API loads it before listening.
-The first build is the slow one; later starts reuse the image/model.
+A missing speech or LLM key fails startup with a clear error instead of serving a
+degraded, half-working voice path. Mongo and Redis are still initialized
+automatically.
 
 ### 13.3 With remote providers
 
@@ -957,23 +957,19 @@ chmod 600 .env
 docker compose up -d --build
 ```
 
-Recommended minimum for Hindi/Hinglish plus transcript cleanup:
-
-```dotenv
-DEEPGRAM_API_KEY=...
-LLM_API_KEY=...
-```
-
-or:
+Recommended minimum:
 
 ```dotenv
 SARVAM_API_KEY=...
-LLM_API_KEY=...
+GROQ_API_KEY=...
+LLM_MODEL=openai/gpt-oss-120b
+SARVAM_TTS_SPEAKER_HI=sanchita_hi_assistant
+SARVAM_TTS_SPEAKER_EN=simran_en_customer
 ```
 
-A bad Deepgram key is logged at startup and the API falls back to local English rather than failing
-every turn. If a key is exported in your shell, Compose gives the shell value priority over `.env`;
-run `unset DEEPGRAM_API_KEY` before `docker compose up` if you need the file value.
+`DECISION_API_KEY` enables the confirmation gate; `EMBEDDING_API_KEY` enables semantic memory.
+A rejected Sarvam key fails the relevant call and surfaces an error; it does not silently fall back
+to a different speech provider.
 
 ### 13.4 Optional local LLM server
 
@@ -1039,7 +1035,7 @@ rebuilding `web`, not just restarting it.
    - “Aaj ki sale kitni hui?”
    - “Kya khatam ho raha hai?”
 
-If only the local model is active, speak English. Hindi/Hinglish voice requires Deepgram or Sarvam.
+Voice requires `SARVAM_API_KEY`. Without it, use the typed input — every flow works by typing.
 
 Demo data:
 
@@ -1061,7 +1057,7 @@ There are four layers:
    longer overrides the key in `.env`.
 2. **Shell + `.env` for Compose interpolation** — `API_PORT`, `WEB_PORT` and the
    `NEXT_PUBLIC_API_URL` build argument still use normal Compose precedence (shell wins).
-3. **Compose defaults** — e.g. `API_PORT=8080`, `STT_PROVIDER=auto` when `.env` has no value.
+3. **Compose defaults** — e.g. `API_PORT=8080` when `.env` has no value.
 4. **API defaults** — used when the variable is missing or empty.
 
 Important rules:
@@ -1098,17 +1094,18 @@ Important rules:
 | `TRUST_PROXY_HEADERS` | `false` | API | When true, rate limiting uses the first valid `X-Forwarded-For` or `X-Real-IP`. Only enable behind a trusted proxy that overwrites these headers. When false, `RemoteAddr` is used, so all clients behind a proxy share one limit key. |
 | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | API | Exact comma-separated CORS/CSRF allowlist. Add the real HTTPS web origin in production. No wildcards. |
 | `ADDR` | `:8080` | API | Listen address inside the container. Set by the API Dockerfile; normally do not change. The healthcheck subcommand uses it. |
-| `MODEL_DIR` | `/models` | API | Directory containing the local Parakeet files (`encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`). Baked into the API image. Only relevant for custom/local runs. |
 
-### 15.4 Speech-to-text
+### 15.4 Speech, precision gate and memory
 
 | Variable | Default | Used by | What it does |
 |---|---|---|---|
-| `DEEPGRAM_API_KEY` | empty | API | Preferred remote STT. Validated at startup. An auth failure logs and falls back to local English; other failures keep Deepgram primary with local fallback. |
-| `DEEPGRAM_MODEL` | `nova-3` | API | Deepgram model ID. Nova-3 with `language=multi` handles Hindi/English code-switching. |
-| `SARVAM_API_KEY` | empty | API | Sarvam STT key (`saarika:v2`) and Sarvam TTS configuration. Used when Deepgram is absent or forced Sarvam. Remote failures fall back to local English. |
-| `STT_PROVIDER` | `auto` | API | `auto` = Google Live → Deepgram → Sarvam → local; `google`; `deepgram`; `sarvam`; `local` (also accepts aliases `parakeet` and legacy `moonshine`). Forcing a provider without its key falls back to local. |
-| `MODEL_DIR` | `/models` | API | See above; local STT model location. |
+| `SARVAM_API_KEY` | empty | API | The only speech key: batch transcription (`saaras:v4`) and TTS. Empty disables voice input with `SPEECH_UNAVAILABLE`. |
+| `SARVAM_MODEL` | `saaras:v4` | API | Sarvam STT model. `saarika:v2` is retired by Sarvam. |
+| `DECISION_API_KEY` | empty | API | Gemini Decisions gate only: confirmations, destructive consent, entity disambiguation. Never read by chat, embeddings or speech. |
+| `DECISION_API_URL` | Gemini endpoint | API | Override only if the endpoint moves. |
+| `DECISION_MODEL` | `gemini-decision-1` | API | Decisions model name. |
+| `EMBEDDING_API_KEY` | empty | API | Tier 2 memory embeddings. No fallback key; empty leaves semantic memory off. |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | API | Embedding model. |
 
 ### 15.5 Text-to-speech
 
@@ -1159,13 +1156,15 @@ APP_ENV=development
 # leave provider keys empty
 ```
 
-**Local with Deepgram + Groq:**
+**Local with Sarvam + Groq:**
 
 ```dotenv
 APP_ENV=development
 COOKIE_SECURE=false
-DEEPGRAM_API_KEY=...
+SARVAM_API_KEY=...
 LLM_API_KEY=...
+DECISION_API_KEY=...
+EMBEDDING_API_KEY=...
 ALLOWED_ORIGINS=http://localhost:3000
 NEXT_PUBLIC_API_URL=http://localhost:8080
 ```
@@ -1179,8 +1178,10 @@ COOKIE_SECURE=true
 TRUST_PROXY_HEADERS=true
 ALLOWED_ORIGINS=https://app.example.com
 NEXT_PUBLIC_API_URL=https://api.example.com
-DEEPGRAM_API_KEY=...
+SARVAM_API_KEY=...
 LLM_API_KEY=...
+DECISION_API_KEY=...
+EMBEDDING_API_KEY=...
 ```
 
 Production must also have a valid TLS proxy in front of both web and API. HSTS at the app is not a
@@ -1281,7 +1282,7 @@ LLM is unavailable.
 - [ ] HTTPS verified on an Android phone.
 - [ ] Mongo/Redis have no host-published ports.
 - [ ] Backups run and a restore has been tested.
-- [ ] `make check`, `make eval`, `make e2e` pass before deploy.
+- [ ] `make check`, `make eval`, `make evalvoice`, `make e2e` pass before deploy.
 - [ ] Rate limits are using real client IPs (or knowingly shared behind a proxy).
 
 Mongo/Redis currently have no application-level authentication. This is safe only while they remain
@@ -1375,6 +1376,8 @@ make logs            # follow api + web logs
 make ps              # compose status
 make check           # gofmt, Go tests, TypeScript typecheck
 make eval            # NLU accuracy + zero-money-error gate
+make evalvoice       # score the recorded shop clips (STT slots + confirmation gate)
+make phase0          # turn/barge-in, Decisions gate, embeddings harness
 make load            # 50 connections x 5 turns
 make e2e             # 16-check browser suite (needs Chrome)
 E2E_AUDIO=1 make e2e # include the real microphone path
@@ -1489,10 +1492,10 @@ the shipped client.
 
 ### Hindi is not recognized
 
-The local Parakeet model is English-only. Add a valid `DEEPGRAM_API_KEY` or `SARVAM_API_KEY`. If a
-key is invalid, `/v1/meta` will show Parakeet/English; the API logs the fallback at startup.
+Speech needs `SARVAM_API_KEY`. Without it `/v1/meta` reports `modes.stt.available=false` and a voice
+turn returns `SPEECH_UNAVAILABLE`. Typed turns keep working.
 
-### Deepgram key in `.env` is ignored
+### The Sarvam key in `.env` is ignored
 
 The API reads `.env` through Compose `env_file`; after editing it, recreate the container:
 
@@ -1500,30 +1503,20 @@ The API reads `.env` through Compose `env_file`; after editing it, recreate the 
 docker compose up -d --force-recreate api
 ```
 
-Check `/v1/meta`: `modes.stt.name` should be `deepgram` and `modes.stt.model` should be `nova-3`.
-Also check startup logs:
+Check `/v1/meta`: `modes.stt.name` should be `sarvam`, `modes.stt.available` should be `true`, and
+`modes.stt.model` should match `SARVAM_MODEL`. Also check the startup log:
 
 ```bash
-docker compose logs --tail=80 api | grep -Ei 'deepgram|parakeet|providers resolved'
+docker compose logs --tail=80 api | grep -i sarvam
 ```
 
-If the log says `deepgram key rejected`, the key itself is invalid for the Deepgram project. Test it
-without exposing the value:
+A `400` from Sarvam naming a deprecated model means `SARVAM_MODEL` points at a retired model; use
+`saaras:v4`. Do not paste the key into chat or logs.
 
-```bash
-key=$(awk -F= '/^DEEPGRAM_API_KEY=/{print $2}' .env)
-curl -sS -o /dev/null -w '%{http_code}\n' \
-  -H "Authorization: Token $key" https://api.deepgram.com/v1/projects
-```
+### The first build is slow
 
-A `200` means the key is valid; `401` means the key is rejected. If the key is valid but the API still
-uses Parakeet, inspect `docker compose config` in a private terminal to confirm the API container is
-receiving the same value. Do not paste the key into chat or logs.
-
-### The first build takes a long time
-
-The API build downloads the Parakeet model and compiles CGO/sherpa-onnx. This is a one-time image
-build cost, not a runtime download. The API warms the model before listening.
+The API image is a plain Go build with no model download and no CGO, so the first build is mostly
+module downloads. Subsequent builds are cached.
 
 ### Port 8080 is already in use
 
@@ -1612,7 +1605,8 @@ fallback should be present on `/voice`.
 5. Progressive lockout and auth audit-log events.
 6. JWT key rotation with `kid`.
 7. Nonce-based CSP to remove `'unsafe-inline'`.
-8. Real Indian-accent recorded-audio corpus and accent evaluation; decide on Parakeet fine-tuning.
+8. Real Indian-accent recorded-audio corpus and accent evaluation against Sarvam, per
+   `eval/dictation.json`.
 9. Android device field validation: microphone over HTTPS, TalkBack, PDF rendering, printer output.
 10. VPS deployment and restore drill.
 11. Optional local LLM integration with first-class `LOCAL_LLM_URL` support.
@@ -1645,8 +1639,8 @@ this build.
 | [`deploy/README.md`](deploy/README.md) | VPS, proxy, backups and production checklist |
 
 The README is the current operational overview. The docs retain the deeper design history and may
-use older provider names (for example Moonshine) where an ADR records a superseded decision; the
-running code and this README use Google Live/Parakeet/Deepgram/Sarvam.
+use older provider names (for example Moonshine or Deepgram) where an ADR records a superseded
+decision; the running code and this README use Sarvam for speech.
 
 ## 22. Licence
 

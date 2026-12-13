@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -22,25 +23,33 @@ type Config struct {
 	MongoDB  string
 	RedisURL string
 
-	STTProvider string
 	TTSProvider string
 	LLMProvider string
 
-	GoogleSTTAPIKey string
-	GoogleSTTModel  string
+	SarvamAPIKey string
+	SarvamModel  string
+	// SarvamStreaming switches the recogniser from the batch endpoint to the
+	// realtime socket. Off until the conversational gateway replaces the
+	// deterministic turn machine: the old parser reads mixed-script codemix
+	// output less reliably than batch Devanagari.
+	SarvamLiveMode  string
+	SarvamSilenceMS int
+	SarvamTTSModel  string
+	VoiceEchoGate   bool
+	LLMAPIKey       string
+	LLMBaseURL      string
+	LLMModel        string
+	LLMRefine       bool
+	LLMRefineModel  string
+	LocalLLMURL     string
 
-	DeepgramAPIKey string
-	DeepgramModel  string
-
-	SarvamAPIKey   string
-	LLMAPIKey      string
-	LLMBaseURL     string
-	LLMModel       string
-	LLMRefine      bool
-	LLMRefineModel string
-	LocalLLMURL    string
-
-	ModelDir string
+	// DecisionAPIKey is dedicated to the Gemini Decisions API precision gate and
+	// nothing else. It is deliberately not used for chat, embeddings or speech:
+	// a compromised or misconfigured key must not be able to reach the model that
+	// confirms money writes, and this key must not be reusable elsewhere.
+	DecisionAPIKey string
+	DecisionAPIURL string
+	DecisionModel  string
 }
 
 func Load() Config {
@@ -60,25 +69,25 @@ func Load() Config {
 		MongoDB:  env("MONGO_DB", "vocalflow"),
 		RedisURL: env("REDIS_URL", "redis://redis:6379"),
 
-		STTProvider: strings.ToLower(env("STT_PROVIDER", "auto")),
 		TTSProvider: strings.ToLower(env("TTS_PROVIDER", "auto")),
 		LLMProvider: strings.ToLower(env("LLM_PROVIDER", "auto")),
 
-		GoogleSTTAPIKey: envFirst("GOOGLE_STT_API_KEY", "GOOGLE_API_KEY"),
-		GoogleSTTModel:  env("GOOGLE_STT_MODEL", "gemini-3.5-transcribe-live"),
+		SarvamAPIKey:    env("SARVAM_API_KEY", ""),
+		SarvamModel:     env("SARVAM_MODEL", "saaras:v4"),
+		SarvamLiveMode:  env("SARVAM_LIVE_MODE", "codemix"),
+		SarvamSilenceMS: envInt("SARVAM_SILENCE_MS", 500),
+		SarvamTTSModel:  env("SARVAM_TTS_MODEL", "bulbul:v4-flash"),
+		VoiceEchoGate:   envBool("VOICE_ECHO_GATE", true),
+		LLMAPIKey:       envFirst("GROQ_API_KEY", "LLM_API_KEY"),
+		LLMBaseURL:      env("LLM_BASE_URL", "https://api.groq.com/openai/v1"),
+		LLMModel:        env("LLM_MODEL", "qwen/qwen3.8-27b"),
+		LLMRefine:       envBool("LLM_REFINE", true),
+		LLMRefineModel:  env("LLM_REFINE_MODEL", "qwen/qwen3.8-27b"),
+		LocalLLMURL:     env("LOCAL_LLM_URL", "http://llm:8080/v1"),
 
-		DeepgramAPIKey: env("DEEPGRAM_API_KEY", ""),
-		DeepgramModel:  env("DEEPGRAM_MODEL", "nova-3"),
-
-		SarvamAPIKey:   env("SARVAM_API_KEY", ""),
-		LLMAPIKey:      envFirst("GROQ_API_KEY", "LLM_API_KEY"),
-		LLMBaseURL:     env("LLM_BASE_URL", "https://api.groq.com/openai/v1"),
-		LLMModel:       env("LLM_MODEL", "qwen/qwen3.8-27b"),
-		LLMRefine:      envBool("LLM_REFINE", true),
-		LLMRefineModel: env("LLM_REFINE_MODEL", "qwen/qwen3.8-27b"),
-		LocalLLMURL:    env("LOCAL_LLM_URL", "http://llm:8080/v1"),
-
-		ModelDir: env("MODEL_DIR", "/models"),
+		DecisionAPIKey: env("DECISION_API_KEY", ""),
+		DecisionAPIURL: env("DECISION_API_URL", ""),
+		DecisionModel:  env("DECISION_MODEL", "gemini-decision-1"),
 	}
 }
 
@@ -112,6 +121,18 @@ func envFirst(keys ...string) string {
 	return ""
 }
 
+func envInt(key string, fallback int) int {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
 func envBool(key string, fallback bool) bool {
 	v, ok := os.LookupEnv(key)
 	if !ok || strings.TrimSpace(v) == "" {
@@ -131,6 +152,39 @@ func splitCSV(s string) []string {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// Validate refuses to start the API without what the voice pipeline needs.
+// needs to serve a turn.
+func (c Config) Validate() error {
+	var missing []string
+	if strings.TrimSpace(c.SarvamAPIKey) == "" {
+		missing = append(missing, "SARVAM_API_KEY")
+	}
+	if strings.TrimSpace(c.LLMAPIKey) == "" {
+		missing = append(missing, "GROQ_API_KEY (or LLM_API_KEY)")
+	}
+	if strings.TrimSpace(c.SarvamTTSModel) == "" {
+		missing = append(missing, "SARVAM_TTS_MODEL")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("conversational voice is enabled but missing: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// Warnings reports settings that will work but are known to be wrong for
+// this account, so the operator sees them at boot rather than in a failed turn.
+func (c Config) Warnings() []string {
+	var out []string
+	model := strings.ToLower(c.LLMModel)
+	if strings.Contains(model, "llama-3.3") {
+		out = append(out, "LLM_MODEL llama-3.3 is not available on this Groq tier and rejects tool calls; use openai/gpt-oss-120b")
+	}
+	if !c.VoiceEchoGate && strings.TrimSpace(c.SarvamAPIKey) == "" {
+		out = append(out, "VOICE_ECHO_GATE=false relies on server VAD, which needs the streaming recogniser")
 	}
 	return out
 }

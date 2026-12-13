@@ -2,6 +2,11 @@
 
 Version 1.0 · 2026-11-27
 
+> **Superseded for speech (2026-12-09, ADR 0012).** Sarvam is the only speech provider; the
+> Google Live / Deepgram / Parakeet chain described below no longer exists in the code. This
+> document is kept as the record of how the pipeline was designed, not as a description of the
+> running system.
+>
 > **Update 2026-11-29 (ADR 0010):** the voice pipeline now runs
 > **Silero VAD → Gemini Live streaming (`gemini-3.5-transcribe-live`) / Deepgram Nova-3 /
 > Sarvam / local Parakeet → Groq/Qwen transcript cleanup → deterministic parser →

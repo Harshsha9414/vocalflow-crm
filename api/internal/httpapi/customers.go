@@ -12,7 +12,6 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"vocalflow/api/internal/models"
-	"vocalflow/api/internal/nlu"
 	"vocalflow/api/internal/repo"
 )
 
@@ -41,7 +40,13 @@ func normalizePhone(raw string) (string, error) {
 // commitCustomer is the single write path for a customer, used by both voice
 // confirmation and the typed form. It never trusts a proposal it has not
 // re-validated.
-func (h *Handlers) commitCustomer(ctx context.Context, businessID primitive.ObjectID, draft nlu.CustomerDraft, via string, openingPaise int64) (*models.Customer, error) {
+type customerDraft struct {
+	Name    string
+	Phone   string
+	Address string
+}
+
+func (h *Handlers) commitCustomer(ctx context.Context, businessID primitive.ObjectID, draft customerDraft, via string, openingPaise int64) (*models.Customer, error) {
 	name := strings.TrimSpace(draft.Name)
 	phone, err := normalizePhone(draft.Phone)
 	if err != nil {
@@ -195,7 +200,7 @@ func (h *Handlers) createCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c, err := h.commitCustomer(r.Context(), *user.BusinessID, nlu.CustomerDraft{
+	c, err := h.commitCustomer(r.Context(), *user.BusinessID, customerDraft{
 		Name: req.Name, Phone: req.Phone, Address: req.Address,
 	}, "typed", req.OpeningBalancePaise)
 	if err != nil {

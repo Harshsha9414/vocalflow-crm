@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vocalflow — eval clip recorder</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36;
+    --text: #e8eaf0; --muted: #9aa3b2; --accent: #4ade80; --warn: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    padding: 20px 24px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+  }
+  h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 940px; margin: 0 auto; padding: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .row { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+  .line { font-size: 22px; line-height: 1.35; margin: 8px 0 14px; letter-spacing: -0.01em; }
+  .meta { color: var(--muted); font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+  .controls { display: flex; gap: 10px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
+  button {
+    background: #222834; color: var(--text); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 16px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { border-color: #384154; }
+  button.primary { background: var(--accent); color: #06240f; border-color: var(--accent); font-weight: 600; }
+  button.recording { background: var(--bad); border-color: var(--bad); color: #2b0707; font-weight: 600; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .meter { flex: 1; min-width: 140px; height: 8px; background: #0b0d11; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width 60ms linear; }
+  table { width: 100%; border-collapse: collapse; margin-top: 22px; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr.active td { background: #1b2030; }
+  .ok { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  code { background: #0b0d11; border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; }
+  audio { height: 30px; }
+  .bar { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vocalflow — eval clip recorder</h1>
+  <span class="sub" id="progress">loading lines…</span>
+</header>
+
+<main>
+  <div class="card">
+    <div class="row">
+      <div style="flex:1; min-width:260px;">
+        <div class="meta" id="lineMeta"></div>
+        <div class="line" id="lineText">—</div>
+        <div class="meta" id="expectation"></div>
+      </div>
+      <div style="min-width:220px;">
+        <div class="meter"><i id="meterFill"></i></div>
+        <div class="hint" id="timer">0.0s</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="recBtn" class="primary">Record <span class="sub">(space)</span></button>
+      <button id="redoBtn">Redo</button>
+      <button id="skipBtn">Skip</button>
+      <button id="exportBtn">Download manifest</button>
+    </div>
+    <div class="hint" id="status"></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th>#</th><th>id</th><th>line</th><th>status</th><th>clip</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <p class="hint">
+    Serve this folder from the repository root: <code>python3 -m http.server 8099</code>, then open
+    <code>http://localhost:8099/scripts/recorder/</code>. Clips are 16 kHz mono WAV, named by id.
+    Record in the real environment — fan on, phone at counter distance — not in a quiet room.
+  </p>
+</main>
+
+<script>
+const TARGET_RATE = 16000;
+const MIN_SECONDS = 1.2;
+const MAX_SECONDS = 15;
+const STORE_KEY = "vocalflow.eval.manifest";
+
+const state = {
+  lines: [],
+  idx: 0,
+  manifest: readManifest(),
+  clips: new Map(),      // id -> objectURL (this session only)
+  recording: false,
+  ctx: null,
+  stream: null,
+  node: null,
+  source: null,
+  sink: null,
+  chunks: [],
+  frames: 0,
+};
+
+function readManifest() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch { return {}; }
+}
+
+function writeManifest() {
+  localStorage.setItem(STORE_KEY, JSON.stringify(state.manifest));
+}
+
+async function boot() {
+  try {
+    const res = await fetch("../../eval/dictation.json", { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status + "");
+    state.lines = await res.json();
+  } catch (err) {
+    document.getElementById("status").innerHTML =
+      '<span class="bad">Could not load eval/dictation.json.</span> ' +
+      'Open this page through a local server started at the repository root.';
+    return;
+  }
+  // Resume at the first unrecorded line.
+  const firstTodo = state.lines.findIndex((l) => !state.manifest[l.id]);
+  state.idx = firstTodo === -1 ? 0 : firstTodo;
+  render();
+}
+
+function current() { return state.lines[state.idx]; }
+
+function render() {
+  if (!state.lines.length) return;
+  const line = current();
+  const done = Object.keys(state.manifest).length;
+
+  document.getElementById("progress").textContent =
+    `${done} / ${state.lines.length} recorded`;
+
+  document.getElementById("lineMeta").innerHTML =
+    `<span class="chip">${state.idx + 1} / ${state.lines.length}</span>` +
+    `<span class="chip">${line.category}</span>` +
+    `<span class="chip">${line.id}</span>`;
+
+  document.getElementById("lineText").textContent = line.text;
+
+  document.getElementById("expectation").textContent =
+    "expected: " + JSON.stringify(line.expect);
+
+  const body = document.getElementById("rows");
+  body.innerHTML = "";
+  state.lines.forEach((l, i) => {
+    const rec = state.manifest[l.id];
+    const tr = document.createElement("tr");
+    if (i === state.idx) tr.className = "active";
+
+    const status = rec
+      ? `<span class="ok">recorded</span> <span class="sub">${(rec.duration_ms / 1000).toFixed(1)}s</span>`
+      : `<span class="sub">pending</span>`;
+
+    let clip = "";
+    if (state.clips.has(l.id)) {
+      clip = `<audio controls src="${state.clips.get(l.id)}"></audio>`;
+    } else if (rec) {
+      clip = `<span class="sub">${rec.file}</span>`;
+    }
+
+    tr.innerHTML = `<td class="sub">${i + 1}</td><td>${l.id}</td><td>${l.text}</td><td>${status}</td><td>${clip}</td>`;
+    tr.onclick = () => { state.idx = i; render(); };
+    body.appendChild(tr);
+  });
+
+  document.getElementById("recBtn").textContent = state.recording ? "Stop" : "Record (space)";
+  document.getElementById("recBtn").className = state.recording ? "recording" : "primary";
+}
+
+async function startRecording() {
+  if (state.recording) return stopRecording();
+
+  document.getElementById("status").textContent = "opening microphone…";
+  try {
+    state.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        // Raw capture: the eval set should reflect the shop, not a denoiser.
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+  } catch (err) {
+    document.getElementById("status").innerHTML =
+      '<span class="bad">Microphone blocked.</span> Use http://localhost, and allow access.';
+    return;
+  }
+
+  state.ctx = new AudioContext({ sampleRate: TARGET_RATE });
+  await state.ctx.audioWorklet.addModule("worklet.js");
+
+  state.source = state.ctx.createMediaStreamSource(state.stream);
+  state.node = new AudioWorkletNode(state.ctx, "pcm-tap");
+  state.sink = state.ctx.createGain();
+  state.sink.gain.value = 0; // keep the graph pulling without echoing to speakers
+
+  state.node.port.onmessage = (ev) => {
+    const chunk = ev.data;
+    state.chunks.push(chunk);
+    state.frames += chunk.length;
+    const peak = peakOf(chunk);
+    document.getElementById("meterFill").style.width = Math.min(100, peak * 140) + "%";
+  };
+
+  state.source.connect(state.node);
+  state.node.connect(state.sink);
+  state.sink.connect(state.ctx.destination);
+
+  state.chunks = [];
+  state.frames = 0;
+  state.recording = true;
+  state.startedAt = performance.now();
+  tick();
+  document.getElementById("status").textContent = "recording…";
+  render();
+}
+
+function peakOf(arr) {
+  let p = 0;
+  for (let i = 0; i < arr.length; i += 4) {
+    const v = Math.abs(arr[i]);
+    if (v > p) p = v;
+  }
+  return p;
+}
+
+function tick() {
+  if (!state.recording) return;
+  const secs = (performance.now() - state.startedAt) / 1000;
+  document.getElementById("timer").textContent = secs.toFixed(1) + "s";
+  requestAnimationFrame(tick);
+}
+
+async function stopRecording() {
+  state.recording = false;
+  const rate = state.ctx ? state.ctx.sampleRate : TARGET_RATE;
+
+  if (state.source) state.source.disconnect();
+  if (state.node) state.node.disconnect();
+  if (state.sink) state.sink.disconnect();
+  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  if (state.ctx) await state.ctx.close();
+  state.ctx = state.stream = state.node = state.source = state.sink = null;
+
+  document.getElementById("meterFill").style.width = "0%";
+
+  const clip = concat(state.chunks);
+  state.chunks = [];
+  document.getElementById("timer").textContent = (clip.length / rate).toFixed(1) + "s";
+
+  if (!clip.length) {
+    document.getElementById("status").innerHTML = '<span class="bad">Nothing captured.</span>';
+    render();
+    return;
+  }
+
+  const seconds = clip.length / rate;
+  if (seconds < MIN_SECONDS) {
+    document.getElementById("status").innerHTML =
+      `<span class="warn">Only ${seconds.toFixed(1)}s — too short to be a useful clip. Try again.</span>`;
+    render();
+    return;
+  }
+  if (seconds > MAX_SECONDS) {
+    document.getElementById("status").innerHTML =
+      `<span class="warn">${seconds.toFixed(1)}s — keep clips under ${MAX_SECONDS}s.</span>`;
+    render();
+    return;
+  }
+
+  const pcm16 = toInt16(clip, rate);
+  const wav = encodeWAV(pcm16, TARGET_RATE);
+  const digest = await sha256(wav);
+  const line = current();
+
+  const name = `${line.id}.wav`;
+  const entry = {
+    id: line.id,
+    file: name,
+    category: line.category,
+    text: line.text,
+    expect: line.expect,
+    sha256: digest,
+    sample_rate: TARGET_RATE,
+    duration_ms: Math.round(seconds * 1000),
+    bytes: wav.byteLength,
+    recorded_at: new Date().toISOString(),
+  };
+
+  download(wav, name, "audio/wav");
+  state.manifest[line.id] = entry;
+  writeManifest();
+
+  if (state.clips.has(line.id)) URL.revokeObjectURL(state.clips.get(line.id));
+  state.clips.set(line.id, URL.createObjectURL(new Blob([wav], { type: "audio/wav" })));
+
+  document.getElementById("status").innerHTML =
+    `<span class="ok">Saved ${name}</span> · ${entry.duration_ms}ms · ${entry.bytes} bytes · sha256 ${digest.slice(0, 12)}…`;
+
+  advance();
+}
+
+function advance() {
+  const next = state.lines.findIndex((l, i) => i > state.idx && !state.manifest[l.id]);
+  if (next !== -1) {
+    state.idx = next;
+  } else if (state.idx < state.lines.length - 1) {
+    state.idx += 1;
+  }
+  render();
+}
+
+function concat(chunks) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+
+// Linear resample to 16 kHz when the browser ignored the requested rate.
+function toInt16(samples, sourceRate) {
+  const ratio = sourceRate / TARGET_RATE;
+  const outLen = Math.floor(samples.length / ratio);
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(i0 + 1, samples.length - 1);
+    const frac = pos - i0;
+    const v = samples[i0] * (1 - frac) + samples[i1] * frac;
+    out[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+  }
+  return out;
+}
+
+function encodeWAV(pcm16, rate) {
+  const buf = new ArrayBuffer(44 + pcm16.length * 2);
+  const view = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+
+  str(0, "RIFF");
+  view.setUint32(4, 36 + pcm16.length * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);                 // PCM
+  view.setUint16(22, 1, true);                 // mono
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);          // byte rate
+  view.setUint16(32, 2, true);                 // block align
+  view.setUint16(34, 16, true);                // bits
+  str(36, "data");
+  view.setUint32(40, pcm16.length * 2, true);
+  for (let i = 0; i < pcm16.length; i++) view.setInt16(44 + i * 2, pcm16[i], true);
+  return buf;
+}
+
+async function sha256(buf) {
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function download(data, name, type) {
+  const blob = new Blob([data], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+document.getElementById("recBtn").onclick = startRecording;
+document.getElementById("redoBtn").onclick = () => {
+  const line = current();
+  if (state.manifest[line.id]) {
+    delete state.manifest[line.id];
+    writeManifest();
+  }
+  document.getElementById("status").textContent = "cleared; record again";
+  render();
+};
+document.getElementById("skipBtn").onclick = () => { state.idx = (state.idx + 1) % state.lines.length; render(); };
+document.getElementById("exportBtn").onclick = () => {
+  const ordered = state.lines.map((l) => state.manifest[l.id]).filter(Boolean);
+  const out = {
+    version: 1,
+    generated_at: new Date().toISOString(),
+    sample_rate: TARGET_RATE,
+    count: ordered.length,
+    clips: ordered,
+  };
+  download(JSON.stringify(out, null, 2), "manifest.json", "application/json");
+};
+
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !e.repeat && document.activeElement.tagName !== "INPUT") {
+    e.preventDefault();
+    startRecording();
+  }
+});
+
+boot();
+</script>
+</body>
+</html>

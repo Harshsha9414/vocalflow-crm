@@ -330,7 +330,7 @@ export default function SettingsPage() {
               <p className="mt-1">
                 {available.includes("hi")
                   ? "Hindi and Hinglish are available because a remote speech key is configured."
-                  : "Hindi/Hinglish need DEEPGRAM_API_KEY or SARVAM_API_KEY. The local model is English-only."}
+                  : "Hindi and Hinglish need SARVAM_API_KEY. Without it, speech input is off."}
               </p>
             </div>
           </section>

@@ -1,0 +1,149 @@
+[
+  {
+    "id": "bill-01",
+    "category": "bill",
+    "text": "Shyam ka bill banao, bees packet biscuits, tees rupaye packet",
+    "expect": {
+      "tool": "create_bill_draft",
+      "customer": "Shyam",
+      "items": [{ "item": "biscuits", "qty": 20, "unit": "packet", "rate_paise": 3000 }]
+    }
+  },
+  {
+    "id": "bill-02",
+    "category": "bill",
+    "text": "Ramesh ke liye paanch kilo chawal aur do litre tel ka bill",
+    "expect": {
+      "tool": "create_bill_draft",
+      "customer": "Ramesh",
+      "items": [
+        { "item": "chawal", "qty": 5, "unit": "kg" },
+        { "item": "tel", "qty": 2, "unit": "litre" }
+      ]
+    }
+  },
+  {
+    "id": "bill-03",
+    "category": "bill",
+    "text": "naya bill, cash customer, ek kilo cheeni pachas rupaye kilo",
+    "expect": {
+      "tool": "create_bill_draft",
+      "walkin": true,
+      "items": [{ "item": "cheeni", "qty": 1, "unit": "kg", "rate_paise": 5000 }]
+    }
+  },
+  {
+    "id": "bill-04",
+    "category": "bill",
+    "text": "Sunita ka bill, das kilo atta, chalis rupaye kilo, GST paanch percent",
+    "expect": {
+      "tool": "create_bill_draft",
+      "customer": "Sunita",
+      "items": [{ "item": "atta", "qty": 10, "unit": "kg", "rate_paise": 4000, "gst_rate_bp": 500 }]
+    }
+  },
+  {
+    "id": "bill-05",
+    "category": "bill",
+    "text": "Anita Devi ke naam par bill, teen kilo dal, ek sau barah rupaye kilo",
+    "expect": {
+      "tool": "create_bill_draft",
+      "customer": "Anita Devi",
+      "items": [{ "item": "dal", "qty": 3, "unit": "kg", "rate_paise": 11200 }]
+    }
+  },
+  {
+    "id": "bill-06",
+    "category": "bill",
+    "text": "bill banao Imran ka, do darjan sabun, chhabbis rupaye piece",
+    "expect": {
+      "tool": "create_bill_draft",
+      "customer": "Imran",
+      "items": [{ "item": "sabun", "qty": 2, "unit": "dozen", "rate_paise": 2600 }]
+    }
+  },
+  {
+    "id": "pay-01",
+    "category": "payment",
+    "text": "Shyam ne paanch sau rupaye jama kiye, cash",
+    "expect": { "tool": "record_payment", "customer": "Shyam", "amount_paise": 50000, "mode": "cash" }
+  },
+  {
+    "id": "pay-02",
+    "category": "payment",
+    "text": "Ramesh se do hazaar rupaye mile UPI se",
+    "expect": { "tool": "record_payment", "customer": "Ramesh", "amount_paise": 200000, "mode": "upi" }
+  },
+  {
+    "id": "pay-03",
+    "category": "payment",
+    "text": "Sunita ne poora paisa de diya",
+    "expect": { "tool": "record_payment", "customer": "Sunita", "full_balance": true }
+  },
+  {
+    "id": "pay-04",
+    "category": "payment",
+    "text": "Imran ne cheque se pandrah hazaar diye",
+    "expect": { "tool": "record_payment", "customer": "Imran", "amount_paise": 1500000, "mode": "cheque" }
+  },
+  {
+    "id": "query-01",
+    "category": "query",
+    "text": "aaj ki sale kitni hui",
+    "expect": { "tool": "get_sales_summary", "period": "today" }
+  },
+  {
+    "id": "query-02",
+    "category": "query",
+    "text": "kitna gehu bacha hai",
+    "expect": { "tool": "get_item_details", "item": "gehu" }
+  },
+  {
+    "id": "query-03",
+    "category": "query",
+    "text": "Shyam ka kitna baaki hai",
+    "expect": { "tool": "get_customer_ledger", "customer": "Shyam" }
+  },
+  {
+    "id": "query-04",
+    "category": "query",
+    "text": "top paanch customer batao is mahine",
+    "expect": { "tool": "get_top_customers", "limit": 5, "period": "month" }
+  },
+  {
+    "id": "conf-01",
+    "category": "confirm",
+    "text": "haanji kar do",
+    "expect": { "decision": "accept" }
+  },
+  {
+    "id": "conf-02",
+    "category": "confirm",
+    "text": "theek hai, pakka karo",
+    "expect": { "decision": "accept" }
+  },
+  {
+    "id": "conf-03",
+    "category": "confirm",
+    "text": "nahi ruko, tees packet karo",
+    "expect": { "decision": "modify" }
+  },
+  {
+    "id": "num-01",
+    "category": "number",
+    "text": "dedh kilo gehu",
+    "expect": { "item": "gehu", "qty": 1.5, "unit": "kg" }
+  },
+  {
+    "id": "num-02",
+    "category": "number",
+    "text": "sawa sau kilo chawal",
+    "expect": { "item": "chawal", "qty": 125, "unit": "kg" }
+  },
+  {
+    "id": "num-03",
+    "category": "number",
+    "text": "dhai sau rupaye ka tel, paune do kilo",
+    "expect": { "item": "tel", "total_paise": 25000, "qty": 1.75, "unit": "kg" }
+  }
+]

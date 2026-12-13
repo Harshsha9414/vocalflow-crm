@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -36,112 +35,6 @@ func periodRange(period string, now time.Time) (time.Time, time.Time, string) {
 		return dayStart, n, "आज की बिक्री"
 	}
 }
-
-func (vc *voiceConn) answerSales(ctx context.Context, period string) {
-	vc.resetFailure(ctx)
-	from, to, label := periodRange(period, time.Now())
-	summary, err := vc.h.repo.SalesSummary(ctx, vc.business.ID, from, to)
-	if err != nil {
-		vc.h.log.Error("sales summary", "err", err)
-		vc.fail("INTERNAL", "बिक्री नहीं निकाल पाए।", "Could not total the sales.", true)
-		return
-	}
-
-	speech := fmt.Sprintf("%s %s हुई, %d बिल।", label, formatINR(summary.TotalPaise), summary.Count)
-	if summary.Count == 0 {
-		speech = label + " अभी तक नहीं हुई।"
-	}
-
-	_ = vc.send(map[string]any{
-		"type": "answer", "kind": "sales", "period": period, "label_hi": label,
-		"total_paise": summary.TotalPaise, "count": summary.Count,
-		"speech_hi": speech,
-		"speech_en": fmt.Sprintf("%s: %s across %d bills.", period, formatINR(summary.TotalPaise), summary.Count),
-	})
-}
-
-func (vc *voiceConn) answerStock(ctx context.Context, itemName string) {
-	vc.resetFailure(ctx)
-	if strings.TrimSpace(itemName) == "" {
-		_ = vc.send(map[string]any{
-			"type":        "clarify",
-			"question_hi": "किस चीज़ का स्टॉक देखना है? जैसे “कितना गेहूँ बचा है”।",
-			"question_en": "Which item's stock? For example \"how much wheat is left\".",
-			"options":     []any{},
-		})
-		return
-	}
-
-	items, err := vc.h.repo.ListItems(ctx, vc.business.ID, 500)
-	if err != nil {
-		vc.fail("INTERNAL", "स्टॉक नहीं पढ़ पाए।", "Could not read stock.", true)
-		return
-	}
-	item, candidates := matchItem(items, itemName)
-	if item == nil {
-		if len(candidates) > 1 {
-			vc.fail("ITEM_AMBIGUOUS", "कौन सा आइटम? "+candidates[0].Name+" या "+candidates[1].Name+"?", "Which item?", true)
-			return
-		}
-		vc.fail("ITEM_NOT_FOUND", itemName+" स्टॉक में नहीं है।", itemName+" is not in stock.", true)
-		return
-	}
-
-	speech := fmt.Sprintf("%s का स्टॉक %s %s बचा है।", item.Name, formatQty(item.QtyOnHand), item.Unit)
-	if item.QtyOnHand <= item.LowStockThreshold {
-		speech += " यह कम हो रहा है।"
-	}
-
-	_ = vc.send(map[string]any{
-		"type": "answer", "kind": "stock",
-		"item": map[string]any{"id": item.ID.Hex(), "name": item.Name},
-		"qty":  item.QtyOnHand, "unit": item.Unit,
-		"low":       item.QtyOnHand <= item.LowStockThreshold,
-		"speech_hi": speech,
-		"speech_en": fmt.Sprintf("%s has %s %s left.", item.Name, formatQty(item.QtyOnHand), item.Unit),
-	})
-}
-
-func (vc *voiceConn) answerLowStock(ctx context.Context) {
-	vc.resetFailure(ctx)
-	items, err := vc.h.repo.ListItems(ctx, vc.business.ID, 500)
-	if err != nil {
-		vc.fail("INTERNAL", "स्टॉक नहीं पढ़ पाए।", "Could not read stock.", true)
-		return
-	}
-
-	low := make([]models.Item, 0, 8)
-	for _, it := range items {
-		if it.QtyOnHand <= it.LowStockThreshold {
-			low = append(low, it)
-		}
-	}
-	sort.Slice(low, func(a, b int) bool { return low[a].QtyOnHand < low[b].QtyOnHand })
-
-	top := low
-	if len(top) > 3 {
-		top = top[:3]
-	}
-
-	list := make([]map[string]any, 0, len(top))
-	parts := make([]string, 0, len(top))
-	for _, it := range top {
-		list = append(list, map[string]any{"name": it.Name, "qty": it.QtyOnHand, "unit": it.Unit})
-		parts = append(parts, fmt.Sprintf("%s %s %s", it.Name, formatQty(it.QtyOnHand), it.Unit))
-	}
-
-	speech := "अभी कुछ कम नहीं है।"
-	if len(parts) > 0 {
-		speech = "ये चीज़ें कम हो रही हैं — " + strings.Join(parts, ", ") + "।"
-	}
-
-	_ = vc.send(map[string]any{
-		"type": "answer", "kind": "low_stock", "items": list,
-		"count": len(low), "speech_hi": speech, "speech_en": speech,
-	})
-}
-
-// --- REST -----------------------------------------------------------------
 
 func (h *Handlers) querySales(w http.ResponseWriter, r *http.Request) {
 	uid, ok := userIDFrom(r.Context())

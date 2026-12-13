@@ -1,6 +1,10 @@
 package ai
 
-import "vocalflow/api/internal/config"
+import (
+	"strings"
+
+	"vocalflow/api/internal/config"
+)
 
 // ProviderInfo describes which implementation the system resolved for a stage,
 // and whether it can actually serve a request right now.
@@ -20,10 +24,9 @@ type Modes struct {
 }
 
 const (
-	STTGoogle   = "google"
-	STTDeepgram = "deepgram"
-	STTSarvam   = "sarvam"
-	STTLocal    = "parakeet"
+	// STTSarvam is the only speech-to-text provider. Sarvam covers Indian
+	// code-mixed speech, which is the product's actual input.
+	STTSarvam = "sarvam"
 
 	TTSOff     = "off"
 	TTSSarvam  = "sarvam"
@@ -36,8 +39,7 @@ const (
 
 var remoteLanguages = []string{"en", "hi", "hinglish"}
 
-// Resolve applies the documented fallback chain. It never fails: an unusable
-// provider degrades to the next one with a reason attached.
+// Resolve never fails: an unusable stage degrades with a reason attached.
 func Resolve(c config.Config) Modes {
 	return Modes{
 		STT: resolveSTT(c),
@@ -47,68 +49,35 @@ func Resolve(c config.Config) Modes {
 }
 
 func resolveSTT(c config.Config) ProviderInfo {
-	hasDeepgram := c.DeepgramAPIKey != ""
-	hasSarvam := c.SarvamAPIKey != ""
-
-	hasGoogle := c.GoogleSTTAPIKey != ""
-	switch c.STTProvider {
-	case STTGoogle:
-		if hasGoogle {
-			return remote(STTGoogle, c.GoogleSTTModel)
+	if strings.TrimSpace(c.SarvamAPIKey) == "" {
+		return ProviderInfo{
+			Name:            STTSarvam,
+			Available:       false,
+			Reason:          "SARVAM_API_KEY is not set; voice input is disabled",
+			Languages:       remoteLanguages,
+			DefaultLanguage: "en",
+			Model:           sarvamModel(c),
 		}
-		return localSTT("google key not set; using the local model")
-	case STTDeepgram:
-		if hasDeepgram {
-			return remote(STTDeepgram, c.DeepgramModel)
-		}
-		return localSTT("deepgram key not set; using the local model")
-	case STTSarvam:
-		if hasSarvam {
-			return remote(STTSarvam, "saarika:v2")
-		}
-		return localSTT("sarvam key not set; using the local model")
-	case STTLocal, "moonshine", "local":
-		return localSTT("")
-	default: // auto: Google > Deepgram > Sarvam > local
-		if hasGoogle {
-			return remote(STTGoogle, c.GoogleSTTModel)
-		}
-		if hasDeepgram {
-			return remote(STTDeepgram, c.DeepgramModel)
-		}
-		if hasSarvam {
-			return remote(STTSarvam, "saarika:v2")
-		}
-		return localSTT("no remote STT key configured")
 	}
-}
-
-func remote(name, model string) ProviderInfo {
 	return ProviderInfo{
-		Name:            name,
+		Name:            STTSarvam,
 		Available:       true,
 		Languages:       remoteLanguages,
 		DefaultLanguage: "en",
-		Model:           model,
+		Model:           sarvamModel(c),
 	}
 }
 
-func localSTT(reason string) ProviderInfo {
-	if reason == "" {
-		reason = "local model"
+// sarvamModel keeps the reported model and the requested model in step.
+func sarvamModel(c config.Config) string {
+	if strings.TrimSpace(c.SarvamModel) != "" {
+		return c.SarvamModel
 	}
-	return ProviderInfo{
-		Name:            STTLocal,
-		Available:       true,
-		Reason:          reason,
-		Languages:       []string{"en"},
-		DefaultLanguage: "en",
-		Model:           "parakeet-tdt-0.6b-v2-int8",
-	}
+	return "saaras:v4"
 }
 
 func resolveTTS(c config.Config) ProviderInfo {
-	hasSarvam := c.SarvamAPIKey != ""
+	hasSarvam := strings.TrimSpace(c.SarvamAPIKey) != ""
 	switch c.TTSProvider {
 	case TTSOff:
 		return ProviderInfo{Name: TTSOff, Available: false, Reason: "silent mode"}
@@ -116,7 +85,7 @@ func resolveTTS(c config.Config) ProviderInfo {
 		if hasSarvam {
 			return ProviderInfo{Name: TTSSarvam, Available: true}
 		}
-		return ProviderInfo{Name: TTSOff, Available: false, Reason: "sarvam key not set"}
+		return ProviderInfo{Name: TTSOff, Available: false, Reason: "SARVAM_API_KEY is not set"}
 	case TTSBrowser:
 		return ProviderInfo{Name: TTSBrowser, Available: true, Reason: "browser speech synthesis"}
 	default: // auto
@@ -128,7 +97,7 @@ func resolveTTS(c config.Config) ProviderInfo {
 }
 
 func resolveLLM(c config.Config) ProviderInfo {
-	hasKey := c.LLMAPIKey != ""
+	hasKey := strings.TrimSpace(c.LLMAPIKey) != ""
 	switch c.LLMProvider {
 	case "off":
 		return ProviderInfo{Name: LLMDeterministic, Available: true}
@@ -148,7 +117,7 @@ func resolveLLM(c config.Config) ProviderInfo {
 }
 
 // SilentMode is true when the product must render prompts as text instead of
-// speaking them (decision V3 / ADR 0003).
+// speaking them.
 func (m Modes) SilentMode() bool {
 	return m.TTS.Name == TTSOff
 }

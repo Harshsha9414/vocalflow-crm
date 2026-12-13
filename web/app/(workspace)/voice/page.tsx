@@ -11,16 +11,9 @@ import {
   newTurnID,
   VoiceSocket,
   voiceSessionID,
-  type AnswerEvent,
-  type ClarifyEvent,
-  type CustomerRecord,
   type DraftEvent,
-  type InvoiceRecord,
-  type PaymentRecord,
-  type ProposalEvent,
   type ReadyEvent,
   type ServerEvent,
-  type StockRecord,
 } from "@/lib/voice";
 import { Badge, ErrorNote, Wordmark } from "@/components/ui";
 import VoiceDebugPanel from "@/components/crm/VoiceDebugPanel";
@@ -35,6 +28,12 @@ type Phase =
   | "proposing"
   | "billing"
   | "committed";
+
+// Client-side barge-in: while the assistant is speaking, sustained local energy
+// above this RMS for BARGE_DEBOUNCE_MS is the owner interrupting. The debounce
+// ignores keyboard clicks and single-frame mic pops.
+const BARGE_RMS_THRESHOLD = 0.03;
+const BARGE_DEBOUNCE_MS = 120;
 
 const STATUS: Record<Phase, { en: string; hi: string }> = {
   idle: { en: "Tap the mic to speak", hi: "बोलने के लिए माइक दबाइए" },
@@ -58,12 +57,14 @@ export default function VoicePage() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [ready, setReady] = useState<ReadyEvent | null>(null);
   const [transcript, setTranscript] = useState("");
+  const [assistant, setAssistant] = useState<"idle" | "speaking" | "interrupted" | "reconnecting">("idle");
+  const [reconnectAttempt, setReconnectAttempt] = useState<number | null>(null);
+  // Newest turn seen by the UI. A late frame from an older turn must not overwrite
+  // what the owner is saying now.
+  const activeTurnRef = useRef(0);
   const [rawTranscript, setRawTranscript] = useState("");
-  const [proposal, setProposal] = useState<ProposalEvent | null>(null);
   const [draft, setDraft] = useState<DraftEvent | null>(null);
   const [lastInvoice, setLastInvoice] = useState<{ id: string; number?: string } | null>(null);
-  const [answer, setAnswer] = useState<AnswerEvent | null>(null);
-  const [clarify, setClarify] = useState<ClarifyEvent | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recent, setRecent] = useState<Customer[]>([]);
@@ -121,6 +122,10 @@ export default function VoicePage() {
       switch (event.type) {
         case "ready":
           setReady(event);
+          setAssistant("idle");
+          setReconnectAttempt(null);
+          setError(null);
+          resumeVad();
           if (event.languages?.length && !event.languages.includes(languageRef.current)) {
             setSelectedLanguage(event.default_language ?? event.languages[0]);
             languageRef.current = event.default_language ?? event.languages[0];
@@ -129,7 +134,33 @@ export default function VoicePage() {
         case "listening":
           setPhase((p) => (p === "capturing" ? p : "listening"));
           break;
-        case "transcript":
+        case "speaking":
+          setAssistant("speaking");
+          // Keep the capture loop alive during playback so a barge-in can be
+          // heard. Client AEC plus the constraints in getUserMedia keep the
+          // bot's own voice out of the recogniser.
+          resumeVad();
+          break;
+        case "idle":
+          setAssistant("idle");
+          // The assistant finished its readback; reopen the mic so the owner
+          // can answer with "haan" — confirmation is voice-only now.
+          resumeVad();
+          break;
+        case "interrupted":
+          setAssistant("interrupted");
+          break;
+        case "reconnecting":
+          setAssistant("reconnecting");
+          setReconnectAttempt(event.attempt ?? null);
+          break;
+        case "transcript": {
+          // Drop anything from a turn older than the one on screen.
+          const seq = event.turn_seq ?? 0;
+          if (seq > 0) {
+            if (seq < activeTurnRef.current) break;
+            activeTurnRef.current = seq;
+          }
           if (event.interim) {
             setTranscript(event.text);
             setPhase((p) => (p === "thinking" || p === "proposing" || p === "billing" ? p : "capturing"));
@@ -139,34 +170,14 @@ export default function VoicePage() {
           setRawTranscript(event.raw_text && event.raw_text !== event.text ? event.raw_text : "");
           setPhase("thinking");
           break;
-        case "proposal":
-          setProposal(event);
-          setAnswer(null);
-          setClarify(null);
-          setNotice(null);
-          setPhase("proposing");
-          say(event.readback_en, event.readback_hi);
-          resumeVad();
-          break;
-        case "answer":
-          setAnswer(event);
-          setNotice(null);
-          setPhase("listening");
-          say(event.speech_en, event.speech_hi);
-          resumeVad();
-          break;
+        }
         case "draft":
           setDraft(event);
-          setAnswer(null);
-          setProposal(null);
-          setClarify(null);
           setPhase("billing");
           say(event.hint_en, event.hint_hi);
           resumeVad();
           break;
         case "committed":
-          setProposal(null);
-          setClarify(null);
           setDraft(null);
           setNotice(event.message_en);
           setPhase("committed");
@@ -180,21 +191,10 @@ export default function VoicePage() {
           window.setTimeout(() => setPhase((p) => (p === "committed" ? "listening" : p)), 1800);
           window.setTimeout(resumeVad, 1800);
           break;
-        case "clarify":
-          setClarify(event);
-          setNotice(null);
-          setPhase("proposing");
-          say(event.question_en, event.question_hi);
-          if (event.escalate) {
-            setTypedOpen(true);
-            window.setTimeout(() => typedRef.current?.focus(), 80);
-          } else {
-            resumeVad();
-          }
-          break;
         case "error":
           setError(event.message_en);
-          setClarify(null);
+          setAssistant("idle");
+          setReconnectAttempt(null);
           setPhase("listening");
           if (event.escalate) {
             setTypedOpen(true);
@@ -243,6 +243,10 @@ export default function VoicePage() {
         window.clearTimeout(resumeTimerRef.current);
         resumeTimerRef.current = null;
       }
+      if (bargeTimerRef.current !== null) {
+        window.clearTimeout(bargeTimerRef.current);
+        bargeTimerRef.current = null;
+      }
       const vad = vadRef.current;
       vadRef.current = null;
       void vad?.destroy();
@@ -253,6 +257,14 @@ export default function VoicePage() {
     };
   }, [router, refreshRecent]);
 
+  // Barge-in state: whether the bot is speaking, and the 120 ms debounce timer
+  // that stops a transient click from cancelling the reply.
+  const speakingRef = useRef(false);
+  const bargeTimerRef = useRef<number | null>(null);
+  // One barge-in frame per bot turn: the RMS timer and the VAD end can both
+  // observe the interruption, and the gateway must not receive duplicates.
+  const bargeSentRef = useRef(false);
+
   const ensureSocket = useCallback(async (): Promise<VoiceSocket> => {
     if (sockRef.current) {
       await sockRef.current.connect();
@@ -260,6 +272,34 @@ export default function VoicePage() {
     }
     const sock = new VoiceSocket();
     sock.on((event) => handlerRef.current(event));
+    // A second, additive listener: streaming state only. It cannot disturb the
+    // existing handler, which still owns transcripts and cards.
+    sock.on((event) => {
+      if (event.type === "speaking") {
+        speakingRef.current = true;
+        bargeSentRef.current = false;
+        if (bargeTimerRef.current !== null) {
+          window.clearTimeout(bargeTimerRef.current);
+          bargeTimerRef.current = null;
+        }
+      }
+      if (event.type === "reconnecting") {
+        speakingRef.current = false;
+        bargeSentRef.current = false;
+        if (bargeTimerRef.current !== null) {
+          window.clearTimeout(bargeTimerRef.current);
+          bargeTimerRef.current = null;
+        }
+      }
+      if (event.type === "idle" || event.type === "interrupted") {
+        speakingRef.current = false;
+        bargeSentRef.current = false;
+        if (bargeTimerRef.current !== null) {
+          window.clearTimeout(bargeTimerRef.current);
+          bargeTimerRef.current = null;
+        }
+      }
+    });
     await sock.connect();
     sockRef.current = sock;
     return sock;
@@ -294,7 +334,7 @@ export default function VoicePage() {
     }
 
     // AudioContext must be created/resumed inside the click gesture.
-    // Pin 16kHz: the VAD model and Deepgram both run at 16kHz, so capturing
+    // Pin 16kHz: the VAD model and Sarvam both run at 16kHz, so capturing
     // natively removes a whole resampling stage from the hot path.
     let audioContext: AudioContext;
     try {
@@ -330,16 +370,41 @@ export default function VoicePage() {
             },
           }),
         onSpeechStart: () => {
+          // While the bot is speaking the RMS watcher in onFrameProcessed owns
+          // the interruption; starting a new turn here would fight it.
+          if (speakingRef.current) return;
           sock.send({
             type: "start",
             session_id: voiceSessionID(),
             turn_id: newTurnID(),
             language: languageRef.current,
-            mode: "command",
           });
           setPhase("capturing");
         },
         onSpeechEnd: (audio: Float32Array) => {
+          if (speakingRef.current) {
+            // The owner spoke over the assistant: stop playback now, then send
+            // the interrupting utterance as the next command. WebSocket order
+            // guarantees the gateway rolls the abandoned turn back before it
+            // sees this audio.
+            if (bargeTimerRef.current !== null) {
+              window.clearTimeout(bargeTimerRef.current);
+              bargeTimerRef.current = null;
+            }
+            if (!bargeSentRef.current) {
+              bargeSentRef.current = true;
+              sock.bargeInNow();
+            }
+            void vad.pause();
+            sock.sendAudio(audio);
+            sock.send({ type: "utterance_end" });
+            setPhase("thinking");
+            return;
+          }
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
           // Stop capturing while the server transcribes/parses. Without this,
           // ambient noise during a long LLM/STT turn becomes another paid turn.
           void vad.pause();
@@ -347,7 +412,14 @@ export default function VoicePage() {
           sock.send({ type: "utterance_end" });
           setPhase("thinking");
         },
-        onVADMisfire: () => setPhase("listening"),
+        onVADMisfire: () => {
+          if (speakingRef.current) return;
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
+          setPhase("listening");
+        },
         onFrameProcessed: (_probabilities, frame) => {
           if (!frame?.length) return;
           let sum = 0;
@@ -359,6 +431,28 @@ export default function VoicePage() {
           if (Math.abs(next - lastLevelRef.current) > 0.05) {
             lastLevelRef.current = next;
             setLevel(next);
+          }
+
+          // Debounced local barge-in while the assistant is speaking.
+          if (!speakingRef.current || bargeSentRef.current) {
+            if (bargeTimerRef.current !== null) {
+              window.clearTimeout(bargeTimerRef.current);
+              bargeTimerRef.current = null;
+            }
+            return;
+          }
+          if (rms >= BARGE_RMS_THRESHOLD) {
+            if (bargeTimerRef.current === null) {
+              bargeTimerRef.current = window.setTimeout(() => {
+                bargeTimerRef.current = null;
+                if (!speakingRef.current || bargeSentRef.current) return;
+                bargeSentRef.current = true;
+                sock.bargeInNow();
+              }, BARGE_DEBOUNCE_MS);
+            }
+          } else if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
           }
         },
       });
@@ -382,29 +476,9 @@ export default function VoicePage() {
     }
   }
 
-  async function confirmProposal() {
-    if (!proposal) return;
-    await send({ type: "confirm", proposal_id: proposal.proposal_id });
-  }
-
-  async function denyProposal() {
-    await send({ type: "deny" });
-    setProposal(null);
-    setClarify(null);
-    setPhase("listening");
-  }
-
   async function finalizeBill() {
     setPhase("thinking");
     await send({ type: "finalize" });
-  }
-
-  async function answerClarify(option: { id: string; label_en: string }) {
-    setClarify(null);
-    setPhase("thinking");
-    // Explicit option taps resolve the pending question even if a stray turn
-    // consumed it first; the server falls back to the remembered question.
-    await send({ type: "option", option_id: option.id });
   }
 
   async function submitTyped(e: React.FormEvent) {
@@ -419,7 +493,6 @@ export default function VoicePage() {
         session_id: voiceSessionID(),
         turn_id: newTurnID(),
         language: selectedLanguage,
-        mode: "command",
       });
       sock.send({ type: "text", text, language: selectedLanguage });
       setTyped("");
@@ -431,18 +504,9 @@ export default function VoicePage() {
   }
 
   const status = STATUS[phase];
-  const isStock = proposal?.intent === "stock.add" || proposal?.intent === "stock.adjust";
-  const isDelete = proposal?.intent === "customer.delete";
-  const isItemDelete = proposal?.intent === "item.delete";
-  const isInvoiceVoid = proposal?.intent === "invoice.void";
-  const isPaymentVoid = proposal?.intent === "payment.void";
-  const isAdjust = proposal?.intent === "stock.adjust";
-  const isInvoice = proposal?.intent === "invoice.create";
-  const isPayment = proposal?.intent === "payment.record";
   const active = phase === "listening" || phase === "capturing";
   // Before the mic is started there is no `ready` event yet. Use /v1/meta so
-  // the page tells the truth about Deepgram/Sarvam instead of defaulting to
-  // the local model label.
+  // the page tells the truth about whether Sarvam speech is configured.
   const provider = ready?.mode.stt ?? meta?.modes.stt;
   // Belt and suspenders: a null languages array unmounted the voice page
   // (null.includes). Anything non-array falls back to English-only.
@@ -511,8 +575,8 @@ export default function VoicePage() {
         ) : (
           <p className="mt-4 text-xs text-muted">
             {t(
-              "Local model · English only. Add DEEPGRAM_API_KEY or SARVAM_API_KEY for Hindi and Hinglish.",
-              "लोकल मॉडल · सिर्फ़ English। हिंदी/Hinglish के लिए DEEPGRAM_API_KEY या SARVAM_API_KEY जोड़िए।",
+              "Voice input is off. Add SARVAM_API_KEY to enable Hindi, Hinglish and English speech.",
+              "आवाज़ बंद है। हिंदी/Hinglish/English के लिए SARVAM_API_KEY जोड़िए।",
             )}
           </p>
         )}
@@ -565,6 +629,18 @@ export default function VoicePage() {
           </p>
         </section>
 
+        {assistant !== "idle" ? (
+          <div className="mt-8">
+            <Badge tone={assistant === "speaking" ? "good" : "warn"}>
+              {assistant === "speaking"
+                ? t("Assistant is speaking…", "सहायक बोल रहा है…")
+                : assistant === "reconnecting"
+                  ? `${t("Reconnecting…", "फिर से जुड़ रहे हैं…")}${reconnectAttempt ? ` (${reconnectAttempt}/8)` : ""}`
+                  : t("Interrupted — listening", "रुका — सुन रहा हूँ")}
+            </Badge>
+          </div>
+        ) : null}
+
         {transcript ? (
           <div aria-live="polite" className="mt-8 rounded-3xl border border-line bg-white p-5">
             <div className="flex items-center justify-between gap-3">
@@ -580,107 +656,8 @@ export default function VoicePage() {
           </div>
         ) : null}
 
-        {clarify ? (
-          <div aria-live="polite" className="mt-4 rounded-3xl border border-amber-300 bg-amber-50 p-5">
-            <p className="text-base leading-relaxed text-amber-950">
-              {lang === "hi" ? clarify.question_hi : clarify.question_en}
-            </p>
-            <div className="mt-4 grid gap-2 sm:grid-cols-2">
-              {clarify.options.slice(0, 2).map((o) => (
-                <button
-                  key={o.id}
-                  onClick={() => void answerClarify(o)}
-                  className="h-14 rounded-2xl border border-amber-400 bg-white text-base font-semibold text-amber-950 transition hover:border-amber-700"
-                >
-                  {lang === "hi" ? o.label_hi : o.label_en}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {draft && !proposal ? (
+        {draft ? (
           <DraftCard draft={draft} onFinalize={() => void finalizeBill()} onCancel={() => void send({ type: "cancel" })} />
-        ) : null}
-
-        {answer ? <AnswerCard answer={answer} lang={lang} /> : null}
-
-        {proposal && isPayment ? (
-          <PaymentCard
-            record={proposal.record as PaymentRecord}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isPaymentVoid ? (
-          <PaymentCard
-            record={proposal.record as PaymentRecord}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isInvoice ? (
-          <InvoiceCard
-            record={proposal.record as InvoiceRecord}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isStock ? (
-          <StockCard
-            record={proposal.record as StockRecord}
-            warnings={proposal.warnings ?? []}
-            isAdjust={isAdjust}
-            readback={lang === "hi" ? proposal.readback_hi : proposal.readback_en}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isDelete ? (
-          <DeleteCard
-            record={proposal.record as CustomerRecord}
-            readback={lang === "hi" ? proposal.readback_hi : proposal.readback_en}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isItemDelete ? (
-          <DeleteCard
-            record={{ name: (proposal.record as StockRecord).item }}
-            title="Delete item"
-            note="This removes the item permanently. Items with bills or sales cannot be deleted."
-            confirmLabel="Yes, delete"
-            readback={lang === "hi" ? proposal.readback_hi : proposal.readback_en}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && isInvoiceVoid ? (
-          <DeleteCard
-            record={{ name: (proposal.record as InvoiceRecord).customer_name }}
-            title="Void bill"
-            note="The bill is voided and its stock is restored. Paid bills cannot be voided."
-            confirmLabel="Yes, void"
-            readback={lang === "hi" ? proposal.readback_hi : proposal.readback_en}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
-        ) : null}
-
-        {proposal && !isStock && !isInvoice && !isPayment && !isDelete && !isItemDelete && !isInvoiceVoid && !isPaymentVoid ? (
-          <CustomerCard
-            record={proposal.record as CustomerRecord}
-            warnings={proposal.warnings ?? []}
-            readback={lang === "hi" ? proposal.readback_hi : proposal.readback_en}
-            onConfirm={() => void confirmProposal()}
-            onDeny={() => void denyProposal()}
-          />
         ) : null}
 
         {notice ? (
@@ -755,157 +732,6 @@ export default function VoicePage() {
   );
 }
 
-function CustomerCard({
-  record,
-  warnings,
-  readback,
-  onConfirm,
-  onDeny,
-}: {
-  record: CustomerRecord;
-  warnings: string[];
-  readback: string;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  return (
-    <div className="mt-4 rounded-3xl border-2 border-ink bg-white p-6 shadow-card">
-      <div className="flex items-center justify-between">
-        <Badge tone="accent">🔒 Confirm</Badge>
-        <span className="text-xs text-muted">New customer</span>
-      </div>
-
-      <p className="mt-5 text-3xl font-semibold">{record.name || "—"}</p>
-      {record.phone ? (
-        <p className="tabular mt-1 text-2xl">
-          {record.phone.slice(0, 5)} {record.phone.slice(5)}
-        </p>
-      ) : null}
-      {record.address ? <p className="mt-2 text-base text-muted">{record.address}</p> : null}
-
-      {warnings.includes("no_phone") ? (
-        <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          No phone number — udhaar will be harder to track.
-        </p>
-      ) : null}
-
-      <Actions confirmLabel="Yes, save" onConfirm={onConfirm} onDeny={onDeny} />
-      {readback ? <p className="mt-4 text-xs leading-relaxed text-muted">Readback: {readback}</p> : null}
-    </div>
-  );
-}
-
-function DeleteCard({
-  record,
-  readback,
-  title = "Delete customer",
-  note = "This removes the customer permanently. Customers with bills, payments or ledger entries cannot be deleted.",
-  confirmLabel = "Yes, delete",
-  onConfirm,
-  onDeny,
-}: {
-  record: CustomerRecord;
-  readback: string;
-  title?: string;
-  note?: string;
-  confirmLabel?: string;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  return (
-    <div className="mt-4 rounded-3xl border-2 border-rose-600 bg-white p-6 shadow-card">
-      <div className="flex items-center justify-between">
-        <Badge tone="warn">🔒 Confirm</Badge>
-        <span className="text-xs text-rose-700">{title}</span>
-      </div>
-
-      <p className="mt-5 text-3xl font-semibold">{record.name || "—"}</p>
-      <p className="mt-2 text-sm text-muted">
-        {note}
-      </p>
-
-      <Actions confirmLabel={confirmLabel} onConfirm={onConfirm} onDeny={onDeny} />
-      {readback ? <p className="mt-4 text-xs leading-relaxed text-muted">Readback: {readback}</p> : null}
-    </div>
-  );
-}
-
-function StockCard({
-  record,
-  warnings,
-  isAdjust,
-  readback,
-  onConfirm,
-  onDeny,
-}: {
-  record: StockRecord;
-  warnings: string[];
-  isAdjust: boolean;
-  readback: string;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  const hasPrice = record.total_paise > 0;
-  return (
-    <div className="mt-4 rounded-3xl border-2 border-ink bg-white p-6 shadow-card">
-      <div className="flex items-center justify-between">
-        <Badge tone="accent">🔒 Confirm</Badge>
-        <span className="text-xs text-muted">{isAdjust ? "Stock adjustment" : "Stock in"}</span>
-      </div>
-
-      <p className="mt-5 text-3xl font-semibold">{record.item}</p>
-      <p className="tabular mt-1 text-2xl">
-        {fmtQty(record.qty)} {record.unit}
-      </p>
-
-      {hasPrice ? (
-        <p className="tabular mt-3 text-lg">
-          {record.amount_mode === "total"
-            ? `Total ${inr(record.total_paise)} · ${inr(record.rate_paise)} / ${record.unit}`
-            : `${inr(record.rate_paise)} / ${record.unit} · total ${inr(record.total_paise)}`}
-        </p>
-      ) : (
-        <p className="mt-3 text-sm text-muted">No price given.</p>
-      )}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {record.new_item ? <Badge tone="warn">New item will be created</Badge> : null}
-        {warnings.includes("custom_unit") ? <Badge tone="warn">Unit will be kept as spoken</Badge> : null}
-      </div>
-
-      <Actions confirmLabel={isAdjust ? "Yes, adjust" : "Yes, add"} onConfirm={onConfirm} onDeny={onDeny} />
-      {readback ? <p className="mt-4 text-xs leading-relaxed text-muted">Readback: {readback}</p> : null}
-    </div>
-  );
-}
-
-function Actions({
-  confirmLabel,
-  onConfirm,
-  onDeny,
-}: {
-  confirmLabel: string;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  return (
-    <div className="mt-6 grid grid-cols-2 gap-3">
-      <button
-        onClick={onConfirm}
-        className="h-14 rounded-2xl bg-ink text-lg font-semibold text-white transition hover:bg-black"
-      >
-        {confirmLabel}
-      </button>
-      <button
-        onClick={onDeny}
-        className="h-14 rounded-2xl border border-line bg-white text-lg font-semibold transition hover:border-ink"
-      >
-        No
-      </button>
-    </div>
-  );
-}
-
 function DraftCard({
   draft,
   onFinalize,
@@ -970,213 +796,6 @@ function DraftCard({
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-function InvoiceCard({
-  record,
-  onConfirm,
-  onDeny,
-}: {
-  record: InvoiceRecord;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  return (
-    <div className="mt-4 rounded-3xl border-2 border-ink bg-white p-6 shadow-card">
-      <div className="flex items-center justify-between">
-        <Badge tone="accent">🔒 Confirm</Badge>
-        <span className="text-xs text-muted">
-          {record.customer_name} · {record.lines.length} line{record.lines.length === 1 ? "" : "s"}
-        </span>
-      </div>
-
-      <ul className="mt-4 divide-y divide-line">
-        {record.lines.map((l, i) => (
-          <li key={`${l.name}-${i}`} className="flex items-baseline justify-between gap-3 py-2.5 text-sm">
-            <span className="min-w-0 truncate">
-              {l.name}
-              <span className="ml-1 text-muted">
-                · {fmtQty(l.qty)} {l.unit} × {inr(l.rate_paise)}
-              </span>
-            </span>
-            <span className="tabular shrink-0 font-medium">{inr(l.line_total_paise)}</span>
-          </li>
-        ))}
-      </ul>
-
-      <div className="mt-4 space-y-1.5 border-t border-line pt-3 text-sm">
-        <SummaryRow label="Subtotal" value={inr(record.subtotal_paise)} />
-        {record.cgst_paise > 0 ? <SummaryRow label="CGST" value={inr(record.cgst_paise)} /> : null}
-        {record.sgst_paise > 0 ? <SummaryRow label="SGST" value={inr(record.sgst_paise)} /> : null}
-        {record.igst_paise > 0 ? <SummaryRow label="IGST" value={inr(record.igst_paise)} /> : null}
-        {record.round_off_paise !== 0 ? (
-          <SummaryRow label="Round off" value={inr(record.round_off_paise)} />
-        ) : null}
-      </div>
-
-      <div className="mt-3 flex items-baseline justify-between border-t border-ink pt-3">
-        <span className="text-base font-medium">Total</span>
-        <span className="tabular text-3xl font-semibold">{inr(record.total_paise)}</span>
-      </div>
-
-      <Actions confirmLabel="Yes, make the bill" onConfirm={onConfirm} onDeny={onDeny} />
-    </div>
-  );
-}
-
-function salesPeriodLabel(period?: string): string {
-  switch (period) {
-    case "yesterday":
-      return "Yesterday’s sales";
-    case "week":
-      return "This week’s sales";
-    case "month":
-      return "This month’s sales";
-    case "year":
-      return "This year’s sales";
-    default:
-      return "Today’s sales";
-  }
-}
-
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between">
-      <span className="text-muted">{label}</span>
-      <span className="tabular">{value}</span>
-    </div>
-  );
-}
-
-function AnswerCard({ answer, lang }: { answer: AnswerEvent; lang: Lang }) {
-  const speech = lang === "hi" ? answer.speech_hi : answer.speech_en;
-  return (
-    <div className="mt-4 rounded-3xl border border-teal/25 bg-teal-soft p-6">
-      {answer.kind === "balance" && answer.customer ? (
-        <>
-          <p className="text-xs uppercase tracking-[0.18em] text-teal">Ledger</p>
-          <p className="mt-2 text-xl font-semibold text-teal">{answer.customer.name}</p>
-          <p className="tabular mt-2 text-4xl font-semibold text-ink">
-            {inr(answer.balance_paise ?? 0)}
-          </p>
-          <p className="mt-1 text-sm text-muted">
-            {(answer.advance_paise ?? 0) > 0
-              ? `No pending balance · ${inr(answer.advance_paise ?? 0)} advance`
-              : "Pending balance"}
-          </p>
-          <Link
-            href={`/customers/${answer.customer.id}`}
-            className="mt-4 inline-block text-sm font-semibold text-teal underline underline-offset-4"
-          >
-            Open the full ledger →
-          </Link>
-        </>
-      ) : null}
-
-      {answer.kind === "sales" ? (
-        <>
-          <p className="text-xs uppercase tracking-[0.18em] text-teal">Sales</p>
-          <p className="mt-2 text-xl font-semibold text-teal">
-            {lang === "hi" ? answer.label_hi : salesPeriodLabel(answer.period)}
-          </p>
-          <p className="tabular mt-2 text-4xl font-semibold text-ink">
-            {inr(answer.total_paise ?? 0)}
-          </p>
-          <p className="mt-1 text-sm text-muted">{answer.count ?? 0} bill{(answer.count ?? 0) === 1 ? "" : "s"}</p>
-        </>
-      ) : null}
-
-      {answer.kind === "stock" && answer.item ? (
-        <>
-          <p className="text-xs uppercase tracking-[0.18em] text-teal">Stock</p>
-          <p className="mt-2 text-xl font-semibold text-teal">{answer.item.name}</p>
-          <p className="tabular mt-2 text-4xl font-semibold text-ink">
-            {fmtQty(answer.qty ?? 0)} <span className="text-lg font-normal text-muted">{answer.unit}</span>
-          </p>
-          <p className="mt-1 text-sm text-muted">{answer.low ? "Running low" : "In stock"}</p>
-          <Link
-            href="/stock"
-            className="mt-4 inline-block text-sm font-semibold text-teal underline underline-offset-4"
-          >
-            Open stock →
-          </Link>
-        </>
-      ) : null}
-
-      {answer.kind === "low_stock" ? (
-        <>
-          <p className="text-xs uppercase tracking-[0.18em] text-teal">Low stock</p>
-          {answer.items && answer.items.length > 0 ? (
-            <ul className="mt-3 divide-y divide-teal/15">
-              {answer.items.map((it) => (
-                <li key={it.name} className="flex items-baseline justify-between py-2">
-                  <span className="font-medium">{it.name}</span>
-                  <span className="tabular">
-                    {fmtQty(it.qty)} {it.unit}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-sm text-muted">Nothing is low right now.</p>
-          )}
-          <Link
-            href="/reports"
-            className="mt-4 inline-block text-sm font-semibold text-teal underline underline-offset-4"
-          >
-            Open reports →
-          </Link>
-        </>
-      ) : null}
-
-      {speech ? <p className="mt-4 text-xs leading-relaxed text-muted">“{speech}”</p> : null}
-    </div>
-  );
-}
-
-function PaymentCard({
-  record,
-  onConfirm,
-  onDeny,
-}: {
-  record: PaymentRecord;
-  onConfirm: () => void;
-  onDeny: () => void;
-}) {
-  return (
-    <div className="mt-4 rounded-3xl border-2 border-ink bg-white p-6 shadow-card">
-      <div className="flex items-center justify-between">
-        <Badge tone="accent">🔒 Payment received</Badge>
-        <span className="text-xs text-muted">{record.customer_name}</span>
-      </div>
-
-      <p className="tabular mt-5 text-4xl font-semibold">{inr(record.amount_paise)}</p>
-      <p className="mt-1 text-sm text-muted">{record.mode} · received</p>
-
-      {record.allocations.length > 0 ? (
-        <ul className="mt-5 divide-y divide-line rounded-2xl border border-line">
-          {record.allocations.map((a) => (
-            <li key={a.invoice_id} className="flex items-baseline justify-between px-4 py-2.5 text-sm">
-              <span>{a.number}</span>
-              <span className="tabular font-medium">{inr(a.amount_paise)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <div className="mt-4 space-y-1 text-sm">
-        {record.uninvoiced_paise > 0 ? (
-          <SummaryRow label="Older balance" value={inr(record.uninvoiced_paise)} />
-        ) : null}
-        {record.advance_paise > 0 ? (
-          <SummaryRow label="Advance" value={inr(record.advance_paise)} />
-        ) : null}
-        <SummaryRow label="Balance" value={inr(Math.max(record.balance_after, 0))} />
-      </div>
-
-      <Actions confirmLabel="Yes, record it" onConfirm={onConfirm} onDeny={onDeny} />
     </div>
   );
 }

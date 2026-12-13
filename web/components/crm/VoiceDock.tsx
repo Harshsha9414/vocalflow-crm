@@ -17,18 +17,20 @@ import {
   newTurnID,
   VoiceSocket,
   voiceSessionID,
-  type AnswerEvent,
-  type ClarifyEvent,
-  type ClarifyOption,
   type DraftEvent,
   isDebugMode,
-  type ProposalEvent,
   type ServerEvent,
 } from "@/lib/voice";
 import VoiceDebugPanel from "@/components/crm/VoiceDebugPanel";
 import { useVoiceContextStore } from "@/lib/voice-context";
 
 type Phase = "idle" | "connecting" | "listening" | "hearing" | "thinking" | "result" | "error";
+
+// While the assistant is speaking, sustained local energy above this RMS for
+// BARGE_DEBOUNCE_MS means the owner is interrupting. The debounce ignores a
+// keyboard click or a single-frame mic pop.
+const BARGE_RMS_THRESHOLD = 0.03;
+const BARGE_DEBOUNCE_MS = 120;
 
 const SUGGESTIONS: Record<string, { label: string; command: string }[]> = {
   customer: [
@@ -61,6 +63,8 @@ export default function VoiceDock() {
   const [level, setLevel] = useState(0);
   const [transcript, setTranscript] = useState("");
   const [interim, setInterim] = useState("");
+  const [assistant, setAssistant] = useState<"idle" | "speaking" | "interrupted" | "reconnecting">("idle");
+  const [reconnectAttempt, setReconnectAttempt] = useState<number | null>(null);
   const [event, setEvent] = useState<ServerEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +76,13 @@ export default function VoiceDock() {
   const contextRef = useRef(context);
   const handlerRef = useRef<(event: ServerEvent) => void>(() => {});
   const navigationRef = useRef<(text: string) => boolean>(() => false);
+  const speakingRef = useRef(false);
+  const bargeTimerRef = useRef<number | null>(null);
+  const bargeSentRef = useRef(false);
+  const vadResumeTimerRef = useRef<number | null>(null);
+  // Newest turn the dock has rendered. A late frame from an older turn must
+  // not overwrite the sentence the owner is saying now.
+  const activeTurnRef = useRef(0);
 
   useEffect(() => {
     contextRef.current = context;
@@ -81,8 +92,35 @@ export default function VoiceDock() {
     phaseRef.current = phase;
   }, [phase]);
 
+  const resumeVad = useCallback(() => {
+    if (vadResumeTimerRef.current !== null) {
+      window.clearTimeout(vadResumeTimerRef.current);
+    }
+    vadResumeTimerRef.current = window.setTimeout(() => {
+      vadResumeTimerRef.current = null;
+      const vad = vadRef.current;
+      if (!vad) return;
+      void vad.start().catch(() => {
+        /* already running, or the browser refused outside a gesture */
+      });
+    }, 350);
+  }, []);
+
   const reset = useCallback(() => {
+    if (bargeTimerRef.current !== null) {
+      window.clearTimeout(bargeTimerRef.current);
+      bargeTimerRef.current = null;
+    }
+    if (vadResumeTimerRef.current !== null) {
+      window.clearTimeout(vadResumeTimerRef.current);
+      vadResumeTimerRef.current = null;
+    }
+    speakingRef.current = false;
+    bargeSentRef.current = false;
+    activeTurnRef.current = 0;
     void vadRef.current?.pause();
+    setAssistant("idle");
+    setReconnectAttempt(null);
     setPhase("idle");
     setTranscript("");
     setInterim("");
@@ -94,13 +132,66 @@ export default function VoiceDock() {
   const handleEvent = useCallback(
     (message: ServerEvent) => {
       switch (message.type) {
+        case "ready":
+          setAssistant("idle");
+          setReconnectAttempt(null);
+          setError(null);
+          setPhase((current) => (current === "error" ? "idle" : current));
+          resumeVad();
+          break;
         case "listening":
           setEvent(null);
           setTranscript("");
           setInterim("");
           setPhase((current) => (current === "hearing" ? current : "listening"));
           break;
-        case "transcript":
+        case "speaking":
+          setAssistant("speaking");
+          speakingRef.current = true;
+          bargeSentRef.current = false;
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
+          // The capture loop must be alive during playback for barge-in.
+          resumeVad();
+          break;
+        case "idle":
+          setAssistant("idle");
+          speakingRef.current = false;
+          bargeSentRef.current = false;
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
+          resumeVad();
+          break;
+        case "interrupted":
+          setAssistant("interrupted");
+          speakingRef.current = false;
+          bargeSentRef.current = false;
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
+          break;
+        case "reconnecting":
+          setAssistant("reconnecting");
+          setReconnectAttempt(message.attempt ?? null);
+          speakingRef.current = false;
+          bargeSentRef.current = false;
+          if (bargeTimerRef.current !== null) {
+            window.clearTimeout(bargeTimerRef.current);
+            bargeTimerRef.current = null;
+          }
+          break;
+        case "transcript": {
+          // Drop anything from a turn older than the one on screen.
+          const seq = message.turn_seq ?? 0;
+          if (seq > 0) {
+            if (seq < activeTurnRef.current) break;
+            activeTurnRef.current = seq;
+          }
           if (message.interim) {
             setInterim(message.text);
             setPhase((current) => (current === "thinking" || current === "result" ? current : "hearing"));
@@ -111,23 +202,23 @@ export default function VoiceDock() {
           setTranscript(message.text);
           setPhase("thinking");
           break;
-        case "proposal":
+        }
         case "draft":
-        case "answer":
-        case "clarify":
         case "committed":
           setEvent(message);
           setPhase("result");
           break;
         case "error":
           setError(message.message_en);
+          setAssistant("idle");
+          setReconnectAttempt(null);
           setPhase("error");
           break;
         default:
           break;
       }
     },
-    [],
+    [resumeVad],
   );
   handlerRef.current = handleEvent;
 
@@ -162,7 +253,7 @@ export default function VoiceDock() {
     }
 
     if (!ctxRef.current) {
-      // Pin 16kHz: matches the VAD model and Deepgram, no resampling stage.
+      // Pin 16kHz: matches the VAD model and Sarvam, no resampling stage.
       let audioContext: AudioContext;
       try {
         audioContext = new AudioContext({ sampleRate: 16000 });
@@ -194,6 +285,9 @@ export default function VoiceDock() {
               audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
             }),
           onSpeechStart: () => {
+            // While the assistant is speaking, the RMS watcher below owns the
+            // interruption. Starting a new turn here would fight it.
+            if (speakingRef.current) return;
             const current = contextRef.current;
             setPhase("hearing");
             setTranscript("");
@@ -204,7 +298,6 @@ export default function VoiceDock() {
               session_id: voiceSessionID(),
               turn_id: newTurnID(),
               language: "en",
-              mode: "command",
               context: {
                 page: current.page,
                 customer_id: current.customerId,
@@ -214,22 +307,73 @@ export default function VoiceDock() {
             });
           },
           onSpeechEnd: (audio: Float32Array) => {
+            if (speakingRef.current) {
+              // The owner interrupted: stop playback, then send the utterance
+              // as the next command. JSON ordering means the gateway rolls the
+              // abandoned turn back before it sees this audio.
+              if (bargeTimerRef.current !== null) {
+                window.clearTimeout(bargeTimerRef.current);
+                bargeTimerRef.current = null;
+              }
+              if (!bargeSentRef.current) {
+                bargeSentRef.current = true;
+                socket.bargeInNow();
+              }
+              void vad.pause();
+              socket.sendAudio(audio);
+              socket.send({ type: "utterance_end" });
+              setPhase("thinking");
+              return;
+            }
+            if (bargeTimerRef.current !== null) {
+              window.clearTimeout(bargeTimerRef.current);
+              bargeTimerRef.current = null;
+            }
             // One paid turn at a time: stop capturing while STT/parser/LLM work.
-            // The next tap on Start speaking resumes the same VAD instance.
             void vad.pause();
             socket.sendAudio(audio);
             socket.send({ type: "utterance_end" });
             setPhase("thinking");
           },
-          onVADMisfire: () => setPhase("listening"),
+          onVADMisfire: () => {
+            if (speakingRef.current) return;
+            if (bargeTimerRef.current !== null) {
+              window.clearTimeout(bargeTimerRef.current);
+              bargeTimerRef.current = null;
+            }
+            setPhase("listening");
+          },
           onFrameProcessed: (_probabilities, frame) => {
             if (!frame?.length) return;
             let sum = 0;
             for (let i = 0; i < frame.length; i += 1) sum += frame[i] * frame[i];
-            const next = Math.min(1, Math.sqrt(sum / Math.max(1, frame.length)) * 10);
+            const rms = Math.sqrt(sum / Math.max(1, frame.length));
+            const next = Math.min(1, rms * 10);
             if (Math.abs(next - lastLevelRef.current) > 0.05) {
               lastLevelRef.current = next;
               setLevel(next);
+            }
+
+            // Debounced local barge-in while the assistant is speaking.
+            if (!speakingRef.current || bargeSentRef.current) {
+              if (bargeTimerRef.current !== null) {
+                window.clearTimeout(bargeTimerRef.current);
+                bargeTimerRef.current = null;
+              }
+              return;
+            }
+            if (rms >= BARGE_RMS_THRESHOLD) {
+              if (bargeTimerRef.current === null) {
+                bargeTimerRef.current = window.setTimeout(() => {
+                  bargeTimerRef.current = null;
+                  if (!speakingRef.current || bargeSentRef.current) return;
+                  bargeSentRef.current = true;
+                  socket.bargeInNow();
+                }, BARGE_DEBOUNCE_MS);
+              }
+            } else if (bargeTimerRef.current !== null) {
+              window.clearTimeout(bargeTimerRef.current);
+              bargeTimerRef.current = null;
             }
           },
         });
@@ -271,7 +415,6 @@ export default function VoiceDock() {
         session_id: voiceSessionID(),
         turn_id: newTurnID(),
         language: "en",
-        mode: "command",
         context: {
           page: current.page,
           customer_id: current.customerId,
@@ -287,6 +430,17 @@ export default function VoiceDock() {
   }
 
   function stop() {
+    if (bargeTimerRef.current !== null) {
+      window.clearTimeout(bargeTimerRef.current);
+      bargeTimerRef.current = null;
+    }
+    if (vadResumeTimerRef.current !== null) {
+      window.clearTimeout(vadResumeTimerRef.current);
+      vadResumeTimerRef.current = null;
+    }
+    speakingRef.current = false;
+    bargeSentRef.current = false;
+    activeTurnRef.current = 0;
     void vadRef.current?.destroy();
     vadRef.current = null;
     void ctxRef.current?.close();
@@ -371,20 +525,26 @@ export default function VoiceDock() {
               )}
             </button>
             <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-medium text-crm-text">
-                {phase === "connecting"
-                  ? "Connecting…"
-                  : phase === "listening"
-                    ? "Listening…"
-                    : phase === "hearing"
-                      ? "I'm hearing you…"
-                      : phase === "thinking"
-                        ? "Thinking…"
-                        : phase === "result"
-                          ? "Review the action"
-                          : phase === "error"
-                            ? "Try again"
-                            : "Tap to speak"}
+              <p className="text-[13px] font-medium text-crm-text" aria-live="polite">
+                {assistant === "speaking"
+                  ? "Speaking…"
+                  : assistant === "reconnecting"
+                    ? `Reconnecting…${reconnectAttempt ? ` (${reconnectAttempt}/8)` : ""}`
+                    : assistant === "interrupted"
+                      ? "Interrupted — listening…"
+                      : phase === "connecting"
+                      ? "Connecting…"
+                      : phase === "listening"
+                        ? "Listening…"
+                        : phase === "hearing"
+                          ? "I'm hearing you…"
+                          : phase === "thinking"
+                            ? "Thinking…"
+                            : phase === "result"
+                              ? "Review the action"
+                              : phase === "error"
+                                ? "Try again"
+                                : "Tap to speak"}
               </p>
               <p className="text-[11px] text-crm-muted">
                 {context.customerName
@@ -414,10 +574,7 @@ export default function VoiceDock() {
             </div>
           ) : null}
 
-          {event?.type === "proposal" ? <ProposalBox event={event} onConfirm={() => void send({ type: "confirm", proposal_id: event.proposal_id })} onDeny={() => void send({ type: "deny" })} /> : null}
           {event?.type === "draft" ? <DraftBox event={event} onFinalize={() => void send({ type: "finalize" })} onCancel={() => void send({ type: "cancel" })} /> : null}
-          {event?.type === "clarify" ? <ClarifyBox event={event} onChoose={(option) => void send({ type: "option", option_id: option.id })} /> : null}
-          {event?.type === "answer" ? <AnswerBox event={event} /> : null}
           {event?.type === "committed" ? (
             <div className="mt-3 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-3">
               <p className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-800"><Check className="h-3.5 w-3.5" /> {event.message_en}</p>
@@ -472,22 +629,6 @@ function navigationTarget(text: string): string | null {
   return `/${page}`;
 }
 
-function ProposalBox({ event, onConfirm, onDeny }: { event: ProposalEvent; onConfirm: () => void; onDeny: () => void }) {
-  const isDelete = event.intent === "customer.delete" || event.intent === "item.delete" || event.intent === "invoice.void" || event.intent === "payment.void";
-  return (
-    <div className={`mt-3 rounded-md border p-3 ${isDelete ? "border-rose-300 bg-rose-50" : "border-vermillion/20 bg-vermillion/[0.03]"}`}>
-      <p className="text-[10px] uppercase tracking-[0.1em] text-crm-muted">Review · {isDelete ? "delete customer" : event.intent.replaceAll(".", " ")}</p>
-      <p className="mt-1 text-[13px] font-medium text-crm-text">{event.readback_en}</p>
-      {isDelete ? <p className="mt-1 text-[10px] font-medium text-rose-700">This cannot be undone. Customers with bills cannot be deleted.</p> : null}
-      {event.warnings?.length ? <p className="mt-1 text-[10px] text-amber-800">{event.warnings.join(" · ")}</p> : null}
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <button onClick={onConfirm} className={`h-8 rounded-md text-[12px] font-medium text-white transition ${isDelete ? "bg-rose-700 hover:bg-rose-800" : "bg-crm-text hover:bg-black"}`}>{isDelete ? "Yes, delete" : "Yes, save"}</button>
-        <button onClick={onDeny} className="h-8 rounded-md border border-crm-line bg-white text-[12px] font-medium transition hover:border-crm-text/30">No</button>
-      </div>
-    </div>
-  );
-}
-
 function DraftBox({ event, onFinalize, onCancel }: { event: DraftEvent; onFinalize: () => void; onCancel: () => void }) {
   return (
     <div className="mt-3 rounded-md border border-crm-line bg-white p-3">
@@ -498,31 +639,6 @@ function DraftBox({ event, onFinalize, onCancel }: { event: DraftEvent; onFinali
         <button onClick={onFinalize} className="h-8 rounded-md bg-crm-text text-[12px] font-medium text-white transition hover:bg-black">Finalize bill</button>
         <button onClick={onCancel} className="h-8 rounded-md border border-crm-line bg-white text-[12px] font-medium transition hover:border-crm-text/30">Cancel</button>
       </div>
-    </div>
-  );
-}
-
-function ClarifyBox({ event, onChoose }: { event: ClarifyEvent; onChoose: (option: ClarifyOption) => void }) {
-  return (
-    <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3">
-      <p className="text-[12px] text-amber-900">{event.question_en}</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {event.options.slice(0, 2).map((option) => (
-          <button key={option.id} onClick={() => onChoose(option)} className="h-8 rounded-md border border-amber-300 bg-white px-3 text-[11px] font-medium text-amber-900 transition hover:border-amber-500">
-            {option.label_en}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function AnswerBox({ event }: { event: AnswerEvent }) {
-  return (
-    <div className="mt-3 rounded-md border border-emerald-200 bg-emerald-50 p-3">
-      <p className="text-[10px] uppercase tracking-[0.1em] text-emerald-700">{event.kind.replaceAll("_", " ")}</p>
-      <p className="mt-1 text-[13px] font-medium text-emerald-950">{event.speech_en}</p>
-      {event.customer ? <Link href={`/customers/${event.customer.id}`} className="mt-2 inline-block text-[11px] font-medium text-emerald-800 underline">Open customer →</Link> : null}
     </div>
   );
 }

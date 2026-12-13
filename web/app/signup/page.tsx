@@ -101,8 +101,8 @@ export default function SignupPage() {
           <span className="text-xs leading-relaxed text-muted">
             I accept Vocalflow&apos;s <span className="text-ink underline">terms</span> and{" "}
             <span className="text-ink underline">privacy notice</span>. When a cloud speech
-            provider is configured (Deepgram, Groq or Sarvam), the audio of a turn is sent to that
-            provider for transcription. Recordings are not stored — only the transcript.
+            provider is configured (Sarvam for speech, Groq for language), the audio of a turn is
+            sent to that provider. Recordings are not stored — only the transcript.
           </span>
         </label>
 

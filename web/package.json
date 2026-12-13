@@ -8,7 +8,8 @@
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
     "predev": "node scripts/copy-vad-assets.mjs",
-    "prebuild": "node scripts/copy-vad-assets.mjs"
+    "prebuild": "node scripts/copy-vad-assets.mjs",
+    "test:voice": "node --test --experimental-strip-types lib/voiceStream.test.ts"
   },
   "dependencies": {
     "@ricky0123/vad-web": "^0.0.31",

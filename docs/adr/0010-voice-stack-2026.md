@@ -1,6 +1,6 @@
 # ADR 0010 — Voice stack after the first field test
 
-- Status: accepted
+- Status: superseded by ADR 0012 (Sarvam-only speech)
 - Date: 2026-11-29
 - Supersedes: ADR 0002 (Moonshine as the keyless STT)
 

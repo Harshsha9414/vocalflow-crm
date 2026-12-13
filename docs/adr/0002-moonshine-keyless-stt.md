@@ -1,6 +1,6 @@
 # ADR 0002 — Moonshine v2 Tiny Streaming as the keyless STT
 
-**Status:** accepted · 2026-11-27
+**Status:** superseded by ADR 0012 (Sarvam-only speech), and earlier by ADR 0010 · 2026-11-27
 
 ## Context
 

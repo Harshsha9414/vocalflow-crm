@@ -41,3 +41,41 @@ export function speak(text: string, lang: Lang, enabled: boolean) {
     /* TTS is a convenience; never break the turn because of it */
   }
 }
+
+/**
+ * Same browser voice as speak(), but resolves when the utterance ends so the
+ * onboarding flow can wait for the question before opening the microphone.
+ * A watchdog prevents a wedged SpeechSynthesis queue from blocking the flow.
+ */
+export function speakAsync(text: string, lang: Lang, enabled = true): Promise<void> {
+  return new Promise((resolve) => {
+    if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      resolve();
+      return;
+    }
+    const clean = text.replace(/[₹*_#]/g, " ").replace(/\s+/g, " ").trim();
+    if (!clean) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.lang = speechLang(lang);
+      utterance.rate = 0.95;
+      utterance.pitch = 1;
+      utterance.onend = finish;
+      utterance.onerror = finish;
+      window.speechSynthesis.speak(utterance);
+      window.setTimeout(finish, Math.min(15000, Math.max(3000, clean.length * 110)));
+    } catch {
+      finish();
+    }
+  });
+}

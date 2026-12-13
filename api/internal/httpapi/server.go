@@ -23,6 +23,7 @@ import (
 	"vocalflow/api/internal/config"
 	"vocalflow/api/internal/repo"
 	"vocalflow/api/internal/stt"
+	"vocalflow/api/internal/voice"
 )
 
 const (
@@ -45,9 +46,26 @@ type Handlers struct {
 	llm       *ai.LLM
 	log       *slog.Logger
 	dummyHash string
+	gateway   *voice.Gateway
+	decisions *ai.Decisions
 }
 
-func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Modes, transcriber stt.Transcriber, llm *ai.LLM, log *slog.Logger) http.Handler {
+// Option customises the handler set without changing the long-standing New
+// signature for every existing caller.
+type Option func(*Handlers)
+
+// WithGateway swaps the voice socket onto the conversational gateway. When it is
+// absent the deterministic turn machine serves /ws/voice unchanged.
+func WithGateway(g *voice.Gateway) Option {
+	return func(h *Handlers) { h.gateway = g }
+}
+
+// WithDecisions supplies the batched Decisions client used by document intake.
+func WithDecisions(d *ai.Decisions) Option {
+	return func(h *Handlers) { h.decisions = d }
+}
+
+func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Modes, transcriber stt.Transcriber, llm *ai.LLM, log *slog.Logger, opts ...Option) http.Handler {
 	// A valid hash used only to equalise timing when an email is unknown.
 	dummyHash, _ := auth.HashPassword("timing-equalisation-only")
 
@@ -63,11 +81,15 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 		log:       log,
 		dummyHash: dummyHash,
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.HandleFunc("GET /v1/meta", h.meta)
+	mux.HandleFunc("GET /v1/voice/stats", h.voiceStats)
 
 	mux.HandleFunc("POST /v1/auth/signup", h.signup)
 	mux.HandleFunc("POST /v1/auth/login", h.login)
@@ -87,9 +109,9 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 	mux.Handle("GET /v1/items", h.requireAuth(http.HandlerFunc(h.listItems)))
 	mux.Handle("GET /v1/items/{id}", h.requireAuth(http.HandlerFunc(h.getItem)))
 	mux.Handle("DELETE /v1/items/{id}", h.requireAuth(http.HandlerFunc(h.deleteItem)))
+	mux.Handle("GET /v1/analytics", h.requireAuth(http.HandlerFunc(h.analytics)))
 	mux.Handle("GET /v1/payments", h.requireAuth(http.HandlerFunc(h.listPayments)))
 	mux.Handle("POST /v1/payments/{id}/void", h.requireAuth(http.HandlerFunc(h.voidPayment)))
-	mux.Handle("GET /v1/analytics", h.requireAuth(http.HandlerFunc(h.analytics)))
 	mux.Handle("GET /v1/activity", h.requireAuth(http.HandlerFunc(h.activity)))
 	mux.Handle("GET /v1/search", h.requireAuth(http.HandlerFunc(h.search)))
 
@@ -109,7 +131,8 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 	mux.Handle("GET /v1/invoices/{id}/qr.png", h.requireAuth(http.HandlerFunc(h.invoiceQR)))
 	mux.Handle("POST /v1/invoices/{id}/void", h.requireAuth(http.HandlerFunc(h.voidInvoice)))
 
-	mux.Handle("GET /ws/voice", h.requireAuth(http.HandlerFunc(h.voiceWS)))
+	mux.Handle("POST /v1/documents/triage", h.requireAuth(http.HandlerFunc(h.triageDocument)))
+	mux.Handle("GET /ws/voice", h.requireAuth(http.HandlerFunc(h.gatewayWS)))
 
 	return h.recoverer(h.requestID(h.securityHeaders(h.cors(h.accessLog(mux)))))
 }

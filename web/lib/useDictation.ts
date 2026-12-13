@@ -30,9 +30,16 @@ export function useDictation({ language, onTranscript, onError }: Options) {
   const transcriptRef = useRef(onTranscript);
   const errorRef = useRef(onError);
   const mountedRef = useRef(true);
+  const activeRef = useRef(false);
 
   useEffect(() => {
     languageRef.current = language;
+    // The live STT language is chosen when the socket is dialled. Onboarding
+    // changes language between steps (e.g. English for a UPI ID), so drop the
+    // old socket and let the next start dial with the new language.
+    const old = sockRef.current;
+    sockRef.current = null;
+    old?.close();
   }, [language]);
   useEffect(() => {
     transcriptRef.current = onTranscript;
@@ -43,12 +50,14 @@ export function useDictation({ language, onTranscript, onError }: Options) {
     if (!mountedRef.current) return;
     if (event.type === "transcript") {
       if (event.interim) return;
+      activeRef.current = false;
       setState("ready");
       void vadRef.current?.pause();
       transcriptRef.current(event.text);
       return;
     }
     if (event.type === "error") {
+      activeRef.current = false;
       setState("error");
       setError(event.message_en);
       errorRef.current?.(event.message_en);
@@ -57,6 +66,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
 
   const start = useCallback(async () => {
     setError(null);
+    activeRef.current = true;
     setState("connecting");
 
     if (!("mediaDevices" in navigator)) {
@@ -80,7 +90,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
     try {
       let sock = sockRef.current;
       if (!sock) {
-        sock = new VoiceSocket();
+        sock = new VoiceSocket("dictation");
         sock.on(handleEvent);
         sockRef.current = sock;
       }
@@ -140,11 +150,13 @@ export function useDictation({ language, onTranscript, onError }: Options) {
         vadRef.current = vad;
       }
 
+      if (!activeRef.current) return;
       try {
         await vadRef.current.start();
       } catch {
         /* already running */
       }
+      if (!activeRef.current) return;
       setState("listening");
     } catch {
       setState("error");
@@ -154,6 +166,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
 
   const listenAgain = useCallback(async () => {
     setError(null);
+    activeRef.current = true;
     setState("listening");
     try {
       await vadRef.current?.start();
@@ -163,11 +176,13 @@ export function useDictation({ language, onTranscript, onError }: Options) {
   }, []);
 
   const pause = useCallback(() => {
+    activeRef.current = false;
     void vadRef.current?.pause();
     setState("idle");
   }, []);
 
   const stop = useCallback(() => {
+    activeRef.current = false;
     void vadRef.current?.destroy();
     vadRef.current = null;
     void ctxRef.current?.close();
@@ -181,6 +196,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      activeRef.current = false;
       const vad = vadRef.current;
       vadRef.current = null;
       void vad?.destroy();

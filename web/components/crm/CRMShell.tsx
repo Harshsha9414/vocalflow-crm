@@ -182,9 +182,9 @@ export default function CRMShell({ children }: { children: React.ReactNode }) {
   }
 
   const businessName = me.business?.name || "Your business";
-  const voiceLabel = meta?.modes.stt.name
+  const voiceLabel = meta?.modes.stt.available
     ? meta.modes.stt.name.charAt(0).toUpperCase() + meta.modes.stt.name.slice(1)
-    : "Parakeet";
+    : "Voice off";
 
   return (
     <VoiceContextProvider>

@@ -1,3 +1,6 @@
+// Package stt is the speech-to-text boundary. Sarvam is the only provider:
+// batch recognition for the one-shot turn path today, and the streaming socket
+// for the conversational path. Nothing else is wired in.
 package stt
 
 import (
@@ -23,7 +26,7 @@ func NormalizeLanguage(language string) string {
 	switch strings.ToLower(strings.TrimSpace(language)) {
 	case LanguageHindi, "hi-in":
 		return LanguageHindi
-	case LanguageHinglish, "hi-en", "multi":
+	case LanguageHinglish, "hi-en", "multi", "unknown":
 		return LanguageHinglish
 	default:
 		return LanguageEnglish
@@ -34,9 +37,9 @@ type Request struct {
 	PCM        []int16
 	SampleRate int
 	Language   string
-	// Keyterms biases the recogniser toward shop vocabulary (item and
-	// customer names). Streaming (Google Live) and Deepgram Nova-3 use them;
-	// other providers ignore the field.
+	// Keyterms biases the recogniser toward shop vocabulary (item and customer
+	// names). The batch endpoint ignores them; the streaming session will use
+	// them so "gehu" does not arrive as "gheeun".
 	Keyterms []string
 }
 
@@ -48,13 +51,42 @@ type Result struct {
 }
 
 // Transcriber is deliberately narrow: one utterance in, one transcript out.
-// Providers that can stream additionally implement LiveTranscriber; the turn
-// manager prefers a live session and falls back to this one-shot path.
 type Transcriber interface {
 	Transcribe(ctx context.Context, req Request) (Result, error)
 	Close()
 }
 
+// LiveSession is one streaming transcription turn: audio is written as it is
+// captured and a finalized transcript completes the turn. The conversational
+// path uses this; the one-shot path uses Transcriber.
+type LiveSession interface {
+	// WritePCM streams one chunk of 16kHz mono PCM16 audio.
+	WritePCM(pcm []int16) error
+	// OnInterim registers a callback for speculative partial transcripts.
+	// It is invoked from the session read pump; implementations must be fast
+	// and non-blocking.
+	OnInterim(func(text string))
+	// Finish ends the audio stream and waits for the final transcript.
+	Finish() (Result, error)
+	// Close releases the session. Idempotent.
+	Close()
+}
+
+// FinalListener is implemented by live sessions that deliver each finalized
+// utterance as it arrives, rather than only when the turn is closed. A
+// continuous conversation needs this; the turn-based path uses Finish.
+type FinalListener interface {
+	OnFinal(func(Result))
+}
+
+// LiveTranscriber is a Transcriber that can also stream.
+type LiveTranscriber interface {
+	Transcriber
+	DialLive(ctx context.Context, req Request) (LiveSession, error)
+}
+
+// Disabled is used when no speech key is configured. Every turn fails with a
+// clear ErrUnavailable instead of a network timeout.
 type Disabled struct {
 	Reason string
 }
@@ -64,52 +96,3 @@ func (d Disabled) Transcribe(context.Context, Request) (Result, error) {
 }
 
 func (d Disabled) Close() {}
-
-// Fallback keeps a remote provider as the first choice and a local recogniser
-// as a safety net. A bad key, a provider outage or a network failure must not
-// make the shop owner unable to record a sale.
-type Fallback struct {
-	Primary    Transcriber
-	Secondary  Transcriber
-	OnFallback func(error)
-}
-
-func (f *Fallback) Transcribe(ctx context.Context, req Request) (Result, error) {
-	res, err := f.Primary.Transcribe(ctx, req)
-	if err == nil {
-		return res, nil
-	}
-	if errors.Is(err, ErrNoSpeech) || errors.Is(err, ErrLanguageUnsupported) {
-		return res, err
-	}
-	if f.Secondary == nil {
-		return res, err
-	}
-	local, localErr := f.Secondary.Transcribe(ctx, req)
-	if localErr == nil {
-		if f.OnFallback != nil {
-			f.OnFallback(err)
-		}
-		return local, nil
-	}
-	return res, err
-}
-
-// DialLive opens a streaming session on the primary provider when it
-// supports live transcription. The secondary stays available for the
-// one-shot fallback path.
-func (f *Fallback) DialLive(ctx context.Context, req Request) (LiveSession, error) {
-	if lt, ok := f.Primary.(LiveTranscriber); ok {
-		return lt.DialLive(ctx, req)
-	}
-	return nil, ErrUnavailable
-}
-
-func (f *Fallback) Close() {
-	if f.Primary != nil {
-		f.Primary.Close()
-	}
-	if f.Secondary != nil {
-		f.Secondary.Close()
-	}
-}

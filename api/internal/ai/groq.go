@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"vocalflow/api/internal/config"
-	"vocalflow/api/internal/nlu"
 )
 
 // LLM is the Groq (OpenAI-compatible) client. It is used for two things only:
@@ -112,113 +111,6 @@ func (l *LLM) Refine(ctx context.Context, transcript, language, context string) 
 	return content, nil
 }
 
-// Extract asks the larger model for a strict JSON command. Callers should only
-// use it when deterministic parsing failed or was low-confidence.
-func (l *LLM) Extract(ctx context.Context, transcript, language, businessContext string) (*nlu.Result, error) {
-	if !l.Available() {
-		return nil, nil
-	}
-
-	user := fmt.Sprintf("Language hint: %s\nBusiness context: %s\nTranscript: %s",
-		languageName(language), businessContext, transcript)
-	content, err := l.chat(ctx, l.extractModel, []chatMessage{
-		{Role: "system", Content: extractPrompt},
-		{Role: "user", Content: user},
-	}, 0, 700, &responseFormat{Type: "json_object"})
-	if err != nil {
-		return nil, err
-	}
-
-	var out extraction
-	if err := json.Unmarshal([]byte(jsonObject(content)), &out); err != nil {
-		return nil, fmt.Errorf("ai: extract json: %w", err)
-	}
-
-	result := &nlu.Result{
-		Intent:     nlu.Intent(strings.TrimSpace(out.Intent)),
-		Confidence: clamp(out.Confidence, 0, 1),
-		Raw:        transcript,
-	}
-	if result.Intent == "" || result.Intent == nlu.IntentUnknown {
-		result.Intent = nlu.IntentUnknown
-		return result, nil
-	}
-
-	if out.Customer != nil {
-		result.Customer = &nlu.CustomerDraft{
-			Name:    strings.TrimSpace(out.Customer.Name),
-			Phone:   digitsOnly(out.Customer.Phone),
-			Address: strings.TrimSpace(out.Customer.Address),
-		}
-	}
-	if out.Invoice != nil {
-		result.Invoice = &nlu.InvoiceStart{
-			CustomerName: strings.TrimSpace(out.Invoice.CustomerName),
-			Walkin:       out.Invoice.Walkin,
-		}
-	}
-	if out.Stock != nil {
-		qty := out.Stock.Qty
-		if !numberInText(qty, transcript) {
-			qty = 0
-		}
-		mode := strings.ToLower(strings.TrimSpace(out.Stock.AmountMode))
-		switch mode {
-		case "rate", "total":
-		default:
-			mode = ""
-		}
-		rate := rupeesToPaise(out.Stock.RateRupees)
-		total := rupeesToPaise(out.Stock.TotalRupees)
-		if rate > 0 && !numberInText(out.Stock.RateRupees, transcript) {
-			rate = 0
-		}
-		if total > 0 && !numberInText(out.Stock.TotalRupees, transcript) {
-			total = 0
-		}
-		amount := rate
-		if mode == "total" {
-			amount = total
-		}
-		result.Stock = &nlu.StockDraft{
-			ItemName:    strings.TrimSpace(out.Stock.Item),
-			Qty:         qty,
-			SpokenUnit:  strings.TrimSpace(out.Stock.Unit),
-			Unit:        strings.TrimSpace(out.Stock.Unit),
-			QtyBase:     qty,
-			AmountMode:  mode,
-			AmountPaise: amount,
-			RatePaise:   rate,
-			TotalPaise:  total,
-			Opening:     out.Stock.Opening,
-		}
-	}
-	if out.Payment != nil {
-		amount := rupeesToPaise(out.Payment.AmountRupees)
-		if amount > 0 && !numberInText(out.Payment.AmountRupees, transcript) {
-			amount = 0
-		}
-		result.Payment = &nlu.PaymentDraft{
-			CustomerName: strings.TrimSpace(out.Payment.CustomerName),
-			AmountPaise:  amount,
-			Mode:         strings.TrimSpace(out.Payment.Mode),
-			FullBalance:  out.Payment.FullBalance,
-		}
-	}
-	if out.Ledger != nil {
-		result.Ledger = &nlu.LedgerQuery{CustomerName: strings.TrimSpace(out.Ledger.CustomerName)}
-	}
-	if out.Query != nil {
-		result.Query = &nlu.Query{
-			Kind:     nlu.QueryKind(strings.TrimSpace(out.Query.Kind)),
-			ItemName: strings.TrimSpace(out.Query.ItemName),
-			Period:   strings.TrimSpace(out.Query.Period),
-		}
-	}
-
-	return result, nil
-}
-
 func (l *LLM) chat(ctx context.Context, model string, messages []chatMessage, temperature float64, maxTokens int, format *responseFormat) (string, error) {
 	body, err := json.Marshal(chatRequest{
 		Model:          model,
@@ -260,44 +152,6 @@ func (l *LLM) chat(ctx context.Context, model string, messages []chatMessage, te
 		return "", fmt.Errorf("ai: empty response")
 	}
 	return strings.TrimSpace(out.Choices[0].Message.Content), nil
-}
-
-type extraction struct {
-	Intent   string `json:"intent"`
-	Customer *struct {
-		Name    string `json:"name"`
-		Phone   string `json:"phone"`
-		Address string `json:"address"`
-	} `json:"customer"`
-	Invoice *struct {
-		CustomerName string `json:"customer_name"`
-		Walkin       bool   `json:"walkin"`
-	} `json:"invoice"`
-	Stock *struct {
-		Item        string  `json:"item"`
-		Qty         float64 `json:"qty"`
-		Unit        string  `json:"unit"`
-		AmountMode  string  `json:"amount_mode"`
-		RateRupees  float64 `json:"rate_rupees"`
-		TotalRupees float64 `json:"total_rupees"`
-		Opening     bool    `json:"opening"`
-	} `json:"stock"`
-	Payment *struct {
-		CustomerName string  `json:"customer_name"`
-		AmountRupees float64 `json:"amount_rupees"`
-		Mode         string  `json:"mode"`
-		FullBalance  bool    `json:"full_balance"`
-	} `json:"payment"`
-	Ledger *struct {
-		CustomerName string `json:"customer_name"`
-	} `json:"ledger"`
-	Query *struct {
-		Kind     string `json:"kind"`
-		ItemName string `json:"item_name"`
-		Period   string `json:"period"`
-	} `json:"query"`
-	Confidence float64  `json:"confidence"`
-	Missing    []string `json:"missing"`
 }
 
 const refinePrompt = `You clean speech-recognition transcripts for an Indian small-business CRM.
