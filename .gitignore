@@ -30,3 +30,11 @@ out/
 
 # TypeScript
 *.tsbuildinfo
+
+# Internal AI-agent worklogs and audit artifacts stay local, not in the repo.
+/docs/superpowers/
+/docs/audits/
+
+# Pitch decks and hackathon materials stay local.
+*.pdf
+*.pptx
