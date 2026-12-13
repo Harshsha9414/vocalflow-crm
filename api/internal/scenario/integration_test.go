@@ -1120,6 +1120,54 @@ func TestDeleteItemCleanAndGuarded(t *testing.T) {
 	}
 }
 
+// The activity timeline's stock Revert hints come from ItemIDsHavingHistory;
+// it must mirror the DeleteItem guard exactly: any sale or void-reversal
+// movement, or a line in a non-void invoice, blocks removal.
+func TestItemIDsHavingHistoryMirrorsDeleteGuard(t *testing.T) {
+	f := newFixture(t)
+	rp := repo.New(f.db)
+
+	has, err := rp.ItemIDsHavingHistory(context.Background(), f.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has[f.itemID] {
+		t.Fatal("a clean item was flagged as having history")
+	}
+
+	// A sale blocks.
+	mustInsert(t, f.db, "stock_movements", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "item_id": f.itemID,
+		"type": "sale", "qty_delta": -2.0, "unit": "packet", "created_at": time.Now().UTC(),
+	})
+	has, err = rp.ItemIDsHavingHistory(context.Background(), f.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has[f.itemID] {
+		t.Fatal("an item with a sale was not flagged")
+	}
+
+	// A non-void invoice line blocks too, in another business.
+	g := newFixture(t)
+	mustInsert(t, g.db, "invoices", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": g.bizID,
+		"number": "VF/I1", "fy": "2026-27", "seq": 1,
+		"receivable_paise": int64(1000), "paid_paise": int64(0), "total_paise": int64(1000),
+		"status": "unpaid", "issued_at": time.Now().UTC(),
+		"customer_snapshot": bson.M{"name": "Shyam"},
+		"lines":             []bson.M{{"item_id": g.itemID, "item_name": "biscuits", "qty": 2.0, "unit": "packet"}},
+	})
+	gp := repo.New(g.db)
+	has, err = gp.ItemIDsHavingHistory(context.Background(), g.bizID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has[g.itemID] {
+		t.Fatal("an item inside a non-void invoice was not flagged")
+	}
+}
+
 // Stock moves only for a quantity the owner said, once.
 func TestAddStockPersistsAndIsIdempotent(t *testing.T) {
 	f := newFixture(t)

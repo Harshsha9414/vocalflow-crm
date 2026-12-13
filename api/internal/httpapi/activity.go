@@ -71,6 +71,17 @@ func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	blockedCustomerRevert := &revertInfo{Enabled: false, Reason: "This customer has bills, payments or dues — history is never deleted."}
 
+	// Items follow the DeleteItem guard: sold or reverted stock blocks removal.
+	itemHistory, itemHistoryErr := h.repo.ItemIDsHavingHistory(r.Context(), *user.BusinessID)
+	if itemHistoryErr != nil {
+		h.log.Error("activity item history", "err", itemHistoryErr)
+		itemHistory = map[primitive.ObjectID]bool{}
+		for _, item := range items {
+			itemHistory[item.ID] = true
+		}
+	}
+	blockedItemRevert := &revertInfo{Enabled: false, Reason: "This item has bills or sales — sold stock is never deleted."}
+
 	events := make([]activityEvent, 0, len(invoices)+len(payments)+len(customers)+len(items)+len(notes))
 	for _, inv := range invoices {
 		tone := "accent"
@@ -132,10 +143,15 @@ func (h *Handlers) activity(w http.ResponseWriter, r *http.Request) {
 		if item.QtyOnHand <= item.LowStockThreshold {
 			tone = "warn"
 		}
+		rev := &revertInfo{Enabled: true}
+		if itemHistory[item.ID] {
+			rev = blockedItemRevert
+		}
 		events = append(events, activityEvent{
 			ID: "item-" + item.ID.Hex(), Type: "stock",
 			Title: item.Name, Detail: "Stock item", Date: item.CreatedAt,
 			Href: "/stock", Tone: tone,
+			Revert: rev,
 		})
 	}
 	for _, note := range notes {

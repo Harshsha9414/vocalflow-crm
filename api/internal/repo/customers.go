@@ -112,6 +112,38 @@ func (r *Repo) CustomerIDsHavingHistory(ctx context.Context, businessID primitiv
 	return out, nil
 }
 
+// ItemIDsHavingHistory returns the items that appear in any sale or void
+// reversal movement, or in any non-void invoice line — the exact history set
+// DeleteItem refuses to delete. The activity timeline uses it for Revert hints
+// without a per-item round trip.
+func (r *Repo) ItemIDsHavingHistory(ctx context.Context, businessID primitive.ObjectID) (map[primitive.ObjectID]bool, error) {
+	collect := func(ids []any, out map[primitive.ObjectID]bool) {
+		for _, id := range ids {
+			if oid, ok := id.(primitive.ObjectID); ok && oid != primitive.NilObjectID {
+				out[oid] = true
+			}
+		}
+	}
+	out := map[primitive.ObjectID]bool{}
+	ids, err := r.db.Collection("stock_movements").Distinct(ctx, "item_id", bson.M{
+		"business_id": businessID,
+		"type":        bson.M{"$in": []string{"sale", "void_reversal"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	collect(ids, out)
+	ids, err = r.db.Collection("invoices").Distinct(ctx, "lines.item_id", bson.M{
+		"business_id": businessID,
+		"status":      bson.M{"$ne": "void"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	collect(ids, out)
+	return out, nil
+}
+
 // DeleteCustomer removes a customer and their plain-text notes. Callers must
 // refuse when CustomerHistory is non-zero; this function is the dumb writer.
 // UpdateCustomer applies an allowlisted patch and writes its audit event in the

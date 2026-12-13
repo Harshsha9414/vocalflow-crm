@@ -64,6 +64,8 @@ export default function ActivityPage() {
       if (!window.confirm(`Revert ${event.title}? The bill will be voided and its stock restored.`)) return;
     } else if (kind === "cus") {
       if (!window.confirm(`Remove ${label} permanently? Only customers with no bills, payments or dues can be removed.`)) return;
+    } else if (kind === "item") {
+      if (!window.confirm(`Remove ${label} permanently? Only stock items with no bills or sales can be removed.`)) return;
     } else {
       return;
     }
@@ -73,6 +75,9 @@ export default function ActivityPage() {
       if (kind === "inv") {
         await api.voidInvoice(target, "reverted from activity");
         setFlash({ ok: true, text: `${label}'s bill was reverted. Its stock is back in inventory.` });
+      } else if (kind === "item") {
+        await api.deleteItem(target);
+        setFlash({ ok: true, text: `${label} was removed from stock.` });
       } else {
         await api.deleteCustomer(target);
         setFlash({ ok: true, text: `${label} was removed.` });
