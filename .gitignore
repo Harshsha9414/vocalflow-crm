@@ -38,3 +38,8 @@ out/
 # Pitch decks and hackathon materials stay local.
 *.pdf
 *.pptx
+
+# voice-auth service: local data, virtualenvs and pycache stay out of git.
+/voice-auth/data/
+/voice-auth/venv/
+__pycache__/

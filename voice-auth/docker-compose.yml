@@ -1,0 +1,25 @@
+services:
+  voice-auth:
+    build: .
+    container_name: voice-auth-service
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Shared secret with the Go API (VOICE_AUTH_API_KEY). Generate one:
+      #   openssl rand -hex 16
+      # Empty disables API-key checks (fine for a private dev machine only).
+      - VOICE_AUTH_API_KEY=${VOICE_AUTH_API_KEY:-}
+      - DEFAULT_THRESHOLD=${DEFAULT_THRESHOLD:-0.51}
+      - ONNX_THREADS=${ONNX_THREADS:-2}
+    volumes:
+      - voice_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  voice_data:
