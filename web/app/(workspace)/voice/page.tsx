@@ -368,6 +368,9 @@ export default function VoicePage() {
           // While the bot is speaking the RMS watcher in onFrameProcessed owns
           // the interruption; starting a new turn here would fight it.
           if (speakingRef.current) return;
+          // A stale error from the previous turn reads like this one failed
+          // too: drop the banner the moment the owner starts speaking again.
+          setError(null);
           sock.send({
             type: "start",
             session_id: voiceSessionID(),
@@ -442,6 +445,9 @@ export default function VoicePage() {
                 bargeTimerRef.current = null;
                 if (!speakingRef.current || bargeSentRef.current) return;
                 bargeSentRef.current = true;
+                // The owner is talking again: a stale error banner would
+                // read as if this barge-in also failed.
+                setError(null);
                 sock.bargeInNow();
               }, BARGE_DEBOUNCE_MS);
             }
