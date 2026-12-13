@@ -398,6 +398,56 @@ func TestGSTIntraStateFromAddresses(t *testing.T) {
 	}
 }
 
+// A voice correction must persist and leave one audit event, without creating a
+// second customer.
+func TestUpdateCustomerPersistsAndAudits(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	raw := json.RawMessage(`{"customer":"Shyam","phone":"9876500001","address":"MG Road"}`)
+
+	if _, err := f.brain.Registry.Call(ctx, f.turn, f.state(t),
+		"update_customer_draft", raw, "Shyam ka number 9876500001 kar do"); err != nil {
+		t.Fatalf("update tool: %v", err)
+	}
+	if _, err := f.brain.Reply(ctx, f.turn, "haan", f.state(t)); err != nil {
+		t.Fatalf("confirm update: %v", err)
+	}
+
+	rp := repo.New(f.db)
+	cust, err := rp.CustomerByID(ctx, f.bizID, f.custID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cust.Phone == nil || *cust.Phone != "9876500001" {
+		t.Fatalf("phone = %v, want 9876500001", cust.Phone)
+	}
+	if cust.Address.Line1 != "MG Road" {
+		t.Fatalf("address = %q", cust.Address.Line1)
+	}
+	if n := count(t, f.db, "audit_log", bson.M{"business_id": f.bizID, "action": "customer.update"}); n != 1 {
+		t.Fatalf("customer.update audit = %d, want 1", n)
+	}
+	if n := count(t, f.db, "customers", bson.M{"business_id": f.bizID, "name": "Shyam"}); n != 1 {
+		t.Fatalf("customers named Shyam = %d, want 1", n)
+	}
+
+	raw = json.RawMessage(`{"customer":"Shyam","phone":"9876500002"}`)
+	if _, err := f.brain.Registry.Call(ctx, f.turn, f.state(t),
+		"update_customer_draft", raw, "Shyam ka number 9876500002 kar do"); err != nil {
+		t.Fatalf("second update tool: %v", err)
+	}
+	if _, err := f.brain.Reply(ctx, f.turn, "haan", f.state(t)); err != nil {
+		t.Fatalf("confirm second update: %v", err)
+	}
+	cust, err = rp.CustomerByID(ctx, f.bizID, f.custID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cust.Phone == nil || *cust.Phone != "9876500002" {
+		t.Fatalf("second phone = %v, want 9876500002", cust.Phone)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)

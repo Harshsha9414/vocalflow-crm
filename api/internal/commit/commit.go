@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"vocalflow/api/internal/billing"
@@ -19,6 +20,7 @@ import (
 	"vocalflow/api/internal/models"
 	"vocalflow/api/internal/payments"
 	"vocalflow/api/internal/repo"
+	"vocalflow/api/internal/validate"
 )
 
 // Config is the fallback billing context. In production the business record is
@@ -568,6 +570,76 @@ func (c *Committer) AddStock(ctx context.Context, req brain.StockRequest) (brain
 		return brain.StockResult{}, err
 	}
 	return brain.StockResult{ItemName: item.Name, QtyAfter: item.QtyOnHand}, nil
+}
+
+// UpdateCustomer applies a partial correction and writes its audit event with
+// the change. Nil fields mean unchanged; an empty string clears a field where
+// the field rules allow it.
+func (c *Committer) UpdateCustomer(ctx context.Context, req brain.CustomerUpdateRequest) (brain.CustomerResult, error) {
+	businessID, err := primitive.ObjectIDFromHex(req.BusinessID)
+	if err != nil {
+		return brain.CustomerResult{}, fmt.Errorf("commit: business id: %w", err)
+	}
+	customerID, err := primitive.ObjectIDFromHex(req.CustomerID)
+	if err != nil {
+		return brain.CustomerResult{}, fmt.Errorf("commit: customer id: %w", err)
+	}
+	userID, err := primitive.ObjectIDFromHex(req.UserID)
+	if err != nil {
+		return brain.CustomerResult{}, fmt.Errorf("commit: user id: %w", err)
+	}
+
+	set := bson.M{"updated_at": time.Now().UTC()}
+	changed := false
+	if req.Name != nil {
+		name, err := validate.Name(*req.Name)
+		if err != nil {
+			return brain.CustomerResult{}, fmt.Errorf("commit: %w", err)
+		}
+		set["name"] = name
+		set["name_normalized"] = validate.NormalizeName(name)
+		changed = true
+	}
+	if req.Phone != nil {
+		phone, err := validate.Phone(*req.Phone)
+		if err != nil {
+			return brain.CustomerResult{}, fmt.Errorf("commit: %w", err)
+		}
+		set["phone"] = phone
+		changed = true
+	}
+	if req.Address != nil {
+		set["address.line1"] = strings.TrimSpace(*req.Address)
+		changed = true
+	}
+	if req.GSTIN != nil {
+		gstin, err := validate.GSTIN(*req.GSTIN)
+		if err != nil {
+			return brain.CustomerResult{}, fmt.Errorf("commit: %w", err)
+		}
+		set["gstin"] = gstin
+		changed = true
+	}
+	if req.StateCode != nil {
+		code, err := validate.StateCode(*req.StateCode)
+		if err != nil {
+			return brain.CustomerResult{}, fmt.Errorf("commit: %w", err)
+		}
+		set["state_code"] = code
+		changed = true
+	}
+	if !changed {
+		return brain.CustomerResult{}, fmt.Errorf("commit: no customer fields to update")
+	}
+
+	updated, err := c.repo.UpdateCustomer(ctx, businessID, customerID, set, models.AuditEvent{
+		BusinessID: businessID, UserID: userID, Action: "customer.update",
+		TargetKind: "customer", TargetID: customerID, At: time.Now().UTC(),
+	})
+	if err != nil {
+		return brain.CustomerResult{}, err
+	}
+	return brain.CustomerResult{ID: updated.ID.Hex(), Name: updated.Name}, nil
 }
 
 // CreateCustomer writes one customer. The name is whatever the owner said; the

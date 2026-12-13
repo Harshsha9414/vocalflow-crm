@@ -136,6 +136,7 @@ type Committer interface {
 	DeleteItem(ctx context.Context, req DeleteRequest) error
 	AddStock(ctx context.Context, req StockRequest) (StockResult, error)
 	CreateCustomer(ctx context.Context, req CustomerRequest) (CustomerResult, error)
+	UpdateCustomer(ctx context.Context, req CustomerUpdateRequest) (CustomerResult, error)
 	CreateNote(ctx context.Context, req NoteRequest) error
 }
 
@@ -172,6 +173,19 @@ type CustomerRequest struct {
 type CustomerResult struct {
 	ID   string
 	Name string
+}
+
+// CustomerUpdateRequest is a partial correction. A nil pointer means "leave the
+// field unchanged"; an empty string clears it where the field allows that.
+type CustomerUpdateRequest struct {
+	BusinessID string
+	UserID     string
+	CustomerID string
+	Name       *string
+	Phone      *string
+	Address    *string
+	GSTIN      *string
+	StateCode  *string
 }
 
 // StockRequest is one stock movement ready to write.
@@ -475,6 +489,48 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				return "", err
 			}
 			return "ठीक है, ग्राहक नहीं जोड़ा।", nil
+		}
+	}
+
+	// 1a-septies. A customer-update gate is open.
+	if st.Pending != nil && st.Pending.Kind == "customer.update" {
+		out, _, err := b.confirmOutcome(ctx, st.Pending.Prompt, draftBrief(st), transcript, route)
+		if err != nil {
+			out = Disambiguate
+		}
+		switch out {
+		case Accept:
+			res, err := b.Committer.UpdateCustomer(ctx, CustomerUpdateRequest{
+				BusinessID: turn.BusinessID(), UserID: turn.UserID(),
+				CustomerID: st.Draft.UpdateCustomerID,
+				Name:       optionalString(st.Draft.UpdateCustomerName),
+				Phone:      optionalString(st.Draft.UpdateCustomerPhone),
+				Address:    optionalString(st.Draft.UpdateCustomerAddress),
+				GSTIN:      optionalString(st.Draft.UpdateCustomerGSTIN),
+				StateCode:  optionalString(st.Draft.UpdateCustomerStateCode),
+			})
+			if err != nil {
+				return "ग्राहक अपडेट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+			}
+			if err := b.Manager.Apply(turn, func(s *voice.State) error {
+				s.Draft = voice.Draft{}
+				s.Pending = nil
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			turn.NotifyVocab(res.Name)
+			telemetry.SetOutcome(ctx, telemetry.Committed)
+			return res.Name + " अपडेट हो गया।", nil
+		case Reject:
+			if err := b.Manager.Apply(turn, func(s *voice.State) error {
+				s.Draft = voice.Draft{}
+				s.Pending = nil
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			return "ठीक है, अपडेट नहीं किया।", nil
 		}
 	}
 
@@ -954,6 +1010,14 @@ func (b *Brain) bumpCommitted(ctx context.Context, turn *voice.Turn, fn func(*vo
 		fn(s.Committed)
 		return nil
 	})
+}
+
+func optionalString(s string) *string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func draftBrief(st voice.State) string {

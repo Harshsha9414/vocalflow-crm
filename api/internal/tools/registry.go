@@ -15,6 +15,7 @@ import (
 
 	"vocalflow/api/internal/memory"
 	"vocalflow/api/internal/payments"
+	"vocalflow/api/internal/validate"
 	"vocalflow/api/internal/voice"
 )
 
@@ -278,6 +279,7 @@ func (r *Registry) Specs() []Spec {
 		{Name: "get_invoice", Description: "Find one bill by its number.", Parameters: obj(map[string]any{"number": str}, "number")},
 		{Name: "create_note", Description: "Save a plain note on a customer. No confirmation is needed; it has no money or stock effect.", Parameters: obj(map[string]any{"customer": str, "body": str}, "customer", "body")},
 		{Name: "create_customer_draft", Description: "Prepare a new customer. name is required; phone and address are optional.", Parameters: obj(map[string]any{"name": str, "phone": str, "address": str}, "name")},
+		{Name: "update_customer_draft", Description: "Prepare a correction to an existing customer. Only pass the fields the owner wants to change: name, phone, address, gstin or state_code.", Parameters: obj(map[string]any{"customer": str, "name": str, "phone": str, "address": str, "gstin": str, "state_code": str}, "customer")},
 		{Name: "add_stock_draft", Description: "Add stock for an existing item, or create a new item when the product does not exist yet. qty is the quantity received; unit defaults to the item's unit (or piece for a new item).", Parameters: obj(map[string]any{
 			"item": str, "qty": num, "unit": str, "rate_paise": integer,
 			"opening": map[string]any{"type": "boolean"},
@@ -361,7 +363,7 @@ func (r *Registry) SpecsForDomain(domain string) []Spec {
 			names[n] = true
 		}
 	case "stock_and_customers":
-		for _, n := range []string{"add_stock_draft", "create_customer_draft", "create_note", "delete_customer_draft", "delete_item_draft"} {
+		for _, n := range []string{"add_stock_draft", "create_customer_draft", "update_customer_draft", "create_note", "delete_customer_draft", "delete_item_draft"} {
 			names[n] = true
 		}
 	case "analytics_reads":
@@ -914,6 +916,80 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind: "customer.commit", ProposalID: fmt.Sprintf("cust-%d", turn.Seq()),
 				Prompt:    fmt.Sprintf("%s को ग्राहक के रूप में जोड़ें?", name),
 				OpenedSeq: turn.Seq(),
+			}
+			return nil
+		})
+
+	case "update_customer_draft":
+		var a struct {
+			Customer  string `json:"customer"`
+			Name      string `json:"name"`
+			Phone     string `json:"phone"`
+			Address   string `json:"address"`
+			GSTIN     string `json:"gstin"`
+			StateCode string `json:"state_code"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return "", err
+		}
+		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		if err != nil {
+			return "", err
+		}
+		if cust.ID == "" {
+			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+		}
+		name, phone := strings.TrimSpace(a.Name), strings.TrimSpace(a.Phone)
+		address, gstin, stateCode := strings.TrimSpace(a.Address), strings.TrimSpace(a.GSTIN), strings.TrimSpace(a.StateCode)
+		if name == "" && phone == "" && address == "" && gstin == "" && stateCode == "" {
+			return "", fmt.Errorf("what should I change for %s?", cust.Name)
+		}
+		if phone != "" {
+			if _, err := validate.Phone(phone); err != nil {
+				return "", err
+			}
+		}
+		if gstin != "" {
+			if _, err := validate.GSTIN(gstin); err != nil {
+				return "", err
+			}
+		}
+		if stateCode != "" {
+			if _, err := validate.StateCode(stateCode); err != nil {
+				return "", err
+			}
+		}
+		parts := []string{cust.Name}
+		if name != "" {
+			parts = append(parts, "नाम: "+name)
+		}
+		if phone != "" {
+			parts = append(parts, "फोन: "+phone)
+		}
+		if address != "" {
+			parts = append(parts, "पता: "+address)
+		}
+		if gstin != "" {
+			parts = append(parts, "GSTIN: "+gstin)
+		}
+		if stateCode != "" {
+			parts = append(parts, "राज्य कोड: "+stateCode)
+		}
+		return r.mutate(turn, transcript, func(st *voice.State) error {
+			st.Draft = voice.Draft{
+				Kind: "customer", CustomerID: cust.ID, CustomerName: cust.Name,
+				UpdateCustomerID:        cust.ID,
+				UpdateCustomerName:      name,
+				UpdateCustomerPhone:     phone,
+				UpdateCustomerAddress:   address,
+				UpdateCustomerGSTIN:     gstin,
+				UpdateCustomerStateCode: stateCode,
+			}
+			st.Pending = &voice.Pending{
+				Kind:       "customer.update",
+				ProposalID: fmt.Sprintf("cust-upd-%d", turn.Seq()),
+				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
+				OpenedSeq:  turn.Seq(),
 			}
 			return nil
 		})

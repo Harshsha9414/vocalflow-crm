@@ -53,6 +53,14 @@ type Draft struct {
 	NewCustomerPhone   string `json:"new_customer_phone,omitempty"`
 	NewCustomerAddress string `json:"new_customer_address,omitempty"`
 
+	// A customer-update draft carries only the fields the owner wants to change.
+	UpdateCustomerID        string `json:"update_customer_id,omitempty"`
+	UpdateCustomerName      string `json:"update_customer_name,omitempty"`
+	UpdateCustomerPhone     string `json:"update_customer_phone,omitempty"`
+	UpdateCustomerAddress   string `json:"update_customer_address,omitempty"`
+	UpdateCustomerGSTIN     string `json:"update_customer_gstin,omitempty"`
+	UpdateCustomerStateCode string `json:"update_customer_state_code,omitempty"`
+
 	// A stock draft is a single movement, not a list.
 	StockItemID    string  `json:"stock_item_id,omitempty"`
 	StockItemName  string  `json:"stock_item_name,omitempty"`

@@ -98,18 +98,19 @@ func (g *fixedGate) Destructive(context.Context, string, string) (Outcome, float
 }
 
 type recordingCommitter struct {
-	calls         int
-	payments      int
-	last          CommitRequest
-	lastPayment   PaymentRequest
-	lastComposite BillPaymentRequest
-	voidedPayment string
-	deleted       string
-	lastStock     StockRequest
-	lastCustomer  CustomerRequest
-	lastNote      NoteRequest
-	voided        string
-	total         int64
+	calls              int
+	payments           int
+	last               CommitRequest
+	lastPayment        PaymentRequest
+	lastComposite      BillPaymentRequest
+	voidedPayment      string
+	deleted            string
+	lastStock          StockRequest
+	lastCustomer       CustomerRequest
+	lastCustomerUpdate CustomerUpdateRequest
+	lastNote           NoteRequest
+	voided             string
+	total              int64
 }
 
 func (c *recordingCommitter) Commit(_ context.Context, req CommitRequest) (CommitResult, error) {
@@ -141,6 +142,16 @@ func (c *recordingCommitter) CreateCustomer(_ context.Context, req CustomerReque
 	c.calls++
 	c.lastCustomer = req
 	return CustomerResult{ID: "cust-new", Name: req.Name}, nil
+}
+
+func (c *recordingCommitter) UpdateCustomer(_ context.Context, req CustomerUpdateRequest) (CustomerResult, error) {
+	c.calls++
+	c.lastCustomerUpdate = req
+	name := req.CustomerID
+	if req.Name != nil {
+		name = *req.Name
+	}
+	return CustomerResult{ID: req.CustomerID, Name: name}, nil
 }
 
 func (c *recordingCommitter) AddStock(_ context.Context, req StockRequest) (StockResult, error) {

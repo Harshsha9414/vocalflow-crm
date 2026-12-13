@@ -94,6 +94,37 @@ func (r *Repo) CustomerHistory(ctx context.Context, businessID, customerID primi
 
 // DeleteCustomer removes a customer and their plain-text notes. Callers must
 // refuse when CustomerHistory is non-zero; this function is the dumb writer.
+// UpdateCustomer applies an allowlisted patch and writes its audit event in the
+// same transaction. The walk-in customer is not editable.
+func (r *Repo) UpdateCustomer(ctx context.Context, businessID, customerID primitive.ObjectID, set bson.M, audit models.AuditEvent) (*models.Customer, error) {
+	sess, err := r.db.Client().StartSession()
+	if err != nil {
+		return nil, err
+	}
+	defer sess.EndSession(ctx)
+
+	_, err = sess.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		res, err := r.db.Collection("customers").UpdateOne(sc,
+			bson.M{"_id": customerID, "business_id": businessID, "is_walkin": false},
+			bson.M{"$set": set},
+		)
+		if err != nil {
+			return nil, err
+		}
+		if res.MatchedCount == 0 {
+			return nil, ErrNotFound
+		}
+		if err := r.writeAudit(sc, audit); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.CustomerByID(ctx, businessID, customerID)
+}
+
 func (r *Repo) DeleteCustomer(ctx context.Context, businessID, customerID, userID primitive.ObjectID) error {
 	sess, err := r.db.Client().StartSession()
 	if err != nil {
