@@ -282,6 +282,7 @@ func (r *Registry) Specs() []Spec {
 		{Name: "create_customer_draft", Description: "Prepare a new customer. name is required; phone and address are optional.", Parameters: obj(map[string]any{"name": str, "phone": str, "address": str}, "name")},
 		{Name: "update_customer_draft", Description: "Prepare a correction to an existing customer. Only pass the fields the owner wants to change: name, phone, address, gstin or state_code.", Parameters: obj(map[string]any{"customer": str, "name": str, "phone": str, "address": str, "gstin": str, "state_code": str}, "customer")},
 		{Name: "update_item_draft", Description: "Prepare a correction to an existing stock item. Only pass the fields the owner wants to change: name, unit, sell_price_paise, cost_price_paise, gst_rate_bp, low_stock_threshold or aliases.", Parameters: obj(map[string]any{"item": str, "name": str, "unit": str, "sell_price_paise": integer, "cost_price_paise": integer, "gst_rate_bp": integer, "low_stock_threshold": num, "aliases": map[string]any{"type": "array", "items": str}}, "item")},
+		{Name: "undo_last", Description: "Undo the last bill or payment within 30 seconds. Opens the same destructive confirmation as a void.", Parameters: obj(map[string]any{})},
 		{Name: "add_stock_draft", Description: "Add stock for an existing item, or create a new item when the product does not exist yet. qty is the quantity received; unit defaults to the item's unit (or piece for a new item).", Parameters: obj(map[string]any{
 			"item": str, "qty": num, "unit": str, "rate_paise": integer,
 			"opening": map[string]any{"type": "boolean"},
@@ -357,11 +358,11 @@ func (r *Registry) SpecsForDomain(domain string) []Spec {
 	names := map[string]bool{}
 	switch domain {
 	case "billing":
-		for _, n := range []string{"start_bill", "add_bill_item", "update_bill_line", "finalize_bill", "void_bill_draft"} {
+		for _, n := range []string{"start_bill", "add_bill_item", "update_bill_line", "finalize_bill", "void_bill_draft", "undo_last"} {
 			names[n] = true
 		}
 	case "payments":
-		for _, n := range []string{"record_payment_draft", "bill_with_payment_draft", "void_payment_draft", "get_customer_ledger"} {
+		for _, n := range []string{"record_payment_draft", "bill_with_payment_draft", "void_payment_draft", "get_customer_ledger", "undo_last"} {
 			names[n] = true
 		}
 	case "stock_and_customers":
@@ -1181,6 +1182,38 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का?", item.Name),
 				OpenedSeq: turn.Seq(),
 			}
+			return nil
+		})
+
+	case "undo_last":
+		c := st.Committed
+		if c == nil || c.LastAt.IsZero() || time.Since(c.LastAt) > 30*time.Second {
+			return "", fmt.Errorf("kuch undo karne ko nahi hai")
+		}
+		var p voice.Pending
+		switch c.LastKind {
+		case "bill":
+			p = voice.Pending{
+				Kind: "invoice.void", ProposalID: fmt.Sprintf("undo-%d", turn.Seq()),
+				TargetID:    c.LastID,
+				Prompt:      fmt.Sprintf("%s का बिल %s undo करना है। पक्का?", c.LastCustomerName, c.LastNumber),
+				Destructive: true, OpenedSeq: turn.Seq(),
+			}
+		case "payment":
+			p = voice.Pending{
+				Kind: "payment.void", ProposalID: fmt.Sprintf("undo-%d", turn.Seq()),
+				TargetID:    c.LastID,
+				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है। पक्का?", c.LastCustomerName, c.LastAmountPaise/100),
+				Destructive: true, OpenedSeq: turn.Seq(),
+			}
+		default:
+			return "", fmt.Errorf("yeh action undo nahi ho sakta")
+		}
+		if p.TargetID == "" {
+			return "", fmt.Errorf("yeh action undo nahi ho sakta")
+		}
+		return r.mutate(turn, transcript, func(st *voice.State) error {
+			st.Pending = &p
 			return nil
 		})
 

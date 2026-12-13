@@ -546,6 +546,62 @@ func (h *harness) stateOf(t *testing.T) voice.State {
 	return st
 }
 
+// "undo" after a bill opens the destructive gate for that bill; the next yes
+// voids it. It never deletes anything.
+func TestUndoLastBillWithinWindow(t *testing.T) {
+	h := newHarness(t)
+	h.draftWith(t, "Shyam ka bill 20 packet biscuits 30 rupaye", voice.DraftLine{
+		ItemID: "item-biscuits", ItemName: "biscuits", Qty: "20",
+		Unit: "packet", AmountMode: "rate", RatePaise: 3000,
+	})
+	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := h.brain.Reply(context.Background(), h.turn, "undo", h.stateOf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "VF/") {
+		t.Fatalf("undo prompt does not name the bill: %q", reply)
+	}
+
+	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	if h.committer.voided != "inv-1" {
+		t.Fatalf("voided = %q, want inv-1", h.committer.voided)
+	}
+}
+
+func TestUndoExpiresAfterWindow(t *testing.T) {
+	h := newHarness(t)
+	h.draftWith(t, "Shyam ka bill 20 packet biscuits 30 rupaye", voice.DraftLine{
+		ItemID: "item-biscuits", ItemName: "biscuits", Qty: "20",
+		Unit: "packet", AmountMode: "rate", RatePaise: 3000,
+	})
+	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.manager.Apply(h.turn, func(st *voice.State) error {
+		st.Committed.LastAt = time.Now().Add(-31 * time.Second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := h.brain.Reply(context.Background(), h.turn, "undo", h.stateOf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "undo") && !strings.Contains(reply, "नहीं") {
+		t.Fatalf("expired undo reply = %q", reply)
+	}
+	if h.committer.voided != "" {
+		t.Fatalf("expired undo wrote: %q", h.committer.voided)
+	}
+}
+
 // A fact is stored only after confirmation, and stored verbatim.
 func TestSaveMemoryRequiresConfirmation(t *testing.T) {
 	h := newHarness(t)

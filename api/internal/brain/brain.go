@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"vocalflow/api/internal/ai"
 	"vocalflow/api/internal/memory"
@@ -693,6 +694,9 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				c.Payments++
 				c.PaymentsTotal += res.PaidPaise
 				c.LastPayer = st.Draft.CustomerName
+				c.LastKind = "composite"
+				c.LastCustomerName = st.Draft.CustomerName
+				c.LastAt = time.Now().UTC()
 			})
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -764,6 +768,11 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				c.Payments++
 				c.PaymentsTotal += res.AllocatedPaise + res.AdvancePaise
 				c.LastPayer = st.Draft.CustomerName
+				c.LastKind = "payment"
+				c.LastID = res.PaymentID
+				c.LastAmountPaise = req.AmountPaise
+				c.LastCustomerName = st.Draft.CustomerName
+				c.LastAt = time.Now().UTC()
 			})
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -808,6 +817,20 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				return "", err
 			}
 			return "ठीक है, रद्द कर दिया।", nil
+		}
+	}
+
+	// A few exact control phrases bypass the model. They are intentionally
+	// narrow: a pending gate above always wins.
+	if st.Pending == nil {
+		if name, ok := controlTool(transcript); ok {
+			if _, err := b.Registry.Call(ctx, turn, st, name, json.RawMessage(`{}`), transcript); err != nil {
+				return err.Error(), nil
+			}
+			if updated, err := b.Manager.Resume(ctx, turn.SessionID()); err == nil && updated.Pending != nil {
+				return updated.Pending.Prompt, nil
+			}
+			return "ठीक है।", nil
 		}
 	}
 
@@ -872,6 +895,12 @@ func (b *Brain) commit(ctx context.Context, turn *voice.Turn, st voice.State) (s
 	b.bumpCommitted(ctx, turn, func(c *voice.Committed) {
 		c.Bills++
 		c.BillsTotal += res.TotalPaise
+		c.LastKind = "bill"
+		c.LastID = res.InvoiceID
+		c.LastNumber = res.Number
+		c.LastAmountPaise = res.TotalPaise
+		c.LastCustomerName = st.Draft.CustomerName
+		c.LastAt = time.Now().UTC()
 	})
 
 	// The draft is settled only after the ledger accepted it.
@@ -1082,6 +1111,16 @@ func optionalString(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// controlTool recognises the small set of exact phrases that must not depend on
+// the model choosing a tool. Task 7 extends this with finalize/cancel.
+func controlTool(transcript string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(transcript)) {
+	case "undo", "undo that", "undo last":
+		return "undo_last", true
+	}
+	return "", false
 }
 
 func draftBrief(st voice.State) string {

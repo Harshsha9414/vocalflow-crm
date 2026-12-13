@@ -117,13 +117,19 @@ type Pending struct {
 // Committed counts what this session actually wrote, so the Tier 3 summary is
 // generated from records rather than from narration.
 type Committed struct {
-	Bills         int    `json:"bills,omitempty"`
-	BillsTotal    int64  `json:"bills_total,omitempty"`
-	Payments      int    `json:"payments,omitempty"`
-	PaymentsTotal int64  `json:"payments_total,omitempty"`
-	LastPayer     string `json:"last_payer,omitempty"`
-	Stock         int    `json:"stock,omitempty"`
-	Notes         int    `json:"notes,omitempty"`
+	Bills            int       `json:"bills,omitempty"`
+	BillsTotal       int64     `json:"bills_total,omitempty"`
+	Payments         int       `json:"payments,omitempty"`
+	PaymentsTotal    int64     `json:"payments_total,omitempty"`
+	LastPayer        string    `json:"last_payer,omitempty"`
+	LastKind         string    `json:"last_kind,omitempty"` // bill | payment | composite
+	LastID           string    `json:"last_id,omitempty"`
+	LastNumber       string    `json:"last_number,omitempty"`
+	LastAmountPaise  int64     `json:"last_amount_paise,omitempty"`
+	LastCustomerName string    `json:"last_customer_name,omitempty"`
+	LastAt           time.Time `json:"last_at,omitempty"`
+	Stock            int       `json:"stock,omitempty"`
+	Notes            int       `json:"notes,omitempty"`
 }
 
 // TurnRecord is one trimmed exchange, kept only for conversational continuity.
