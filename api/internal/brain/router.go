@@ -105,7 +105,17 @@ func (b *Brain) zeroRead(ctx context.Context, turn *voice.Turn, route ai.TurnRou
 		if res.Count == 0 || res.TotalPaise == 0 {
 			return "Aaj abhi tak koi sale nahi hui.", true
 		}
-		return fmt.Sprintf("Aaj %d bill se %s ki sale hui.", res.Count, verifier.AmountForSpeech(res.TotalPaise)), true
+		// The split the owner actually wants, in plain digits: billed, cash
+		// received against today's bills, and the udhaar left on them.
+		total, paid, udhaar := res.TotalPaise/100, res.PaidPaise/100, res.UdhaarPaise/100
+		switch {
+		case udhaar <= 0:
+			return fmt.Sprintf("Aaj %d bill se %d rupaye ki sale hui — poora cash mil gaya.", res.Count, total), true
+		case paid <= 0:
+			return fmt.Sprintf("Aaj %d bill se %d rupaye ki sale hui — poora udhaar hai, cash kuch nahi mila.", res.Count, total), true
+		default:
+			return fmt.Sprintf("Aaj ki sale %d rupaye — %d cash mila, %d udhaar baaki.", total, paid, udhaar), true
+		}
 
 	case "get_pending_receivables":
 		dues, total, err := b.Registry.CRM.PendingReceivables(ctx, biz, 5)

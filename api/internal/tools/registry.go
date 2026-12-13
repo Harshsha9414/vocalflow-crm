@@ -72,6 +72,12 @@ type CustomerDue struct {
 type SalesResult struct {
 	TotalPaise int64 `json:"total_paise"`
 	Count      int64 `json:"count"`
+	// PaidPaise is what the period's bills already received; UdhaarPaise is
+	// the rest of the period's bills. ReceivedPaise is money actually
+	// received in the period across all payments (any mode, void excluded).
+	PaidPaise     int64 `json:"paid_paise"`
+	UdhaarPaise   int64 `json:"udhaar_paise"`
+	ReceivedPaise int64 `json:"received_paise"`
 }
 
 // PaymentRef is the only receipt shape the model sees.
@@ -274,7 +280,7 @@ func (r *Registry) Specs() []Spec {
 		{Name: "forget_memory", Description: "Delete a remembered fact by id.", Parameters: obj(map[string]any{"memory_id": str}, "memory_id")},
 		{Name: "save_memory", Description: "Remember a fact the owner taught. The exact words are read back for confirmation before anything is stored.", Parameters: obj(map[string]any{"fact": str, "category": str, "entity_ref": str}, "fact")},
 		{Name: "get_customer_ledger", Description: "Read a customer's ledger entries.", Parameters: obj(map[string]any{"customer": str}, "customer")},
-		{Name: "get_sales_summary", Description: "Sales total and bill count for a period.", Parameters: obj(map[string]any{"period": map[string]any{"type": "string", "enum": []string{"today", "week", "month", "year"}}})},
+		{Name: "get_sales_summary", Description: "Sales for a period: total_paise is the billed amount, paid_paise what those bills received, udhaar_paise the remaining udhaar, received_paise the money actually collected in the period (any mode). Use received_paise for cash-received questions.", Parameters: obj(map[string]any{"period": map[string]any{"type": "string", "enum": []string{"today", "week", "month", "year"}}})},
 		{Name: "get_pending_receivables", Description: "Customers who owe money, largest first.", Parameters: obj(map[string]any{"limit": integer})},
 		{Name: "get_top_customers", Description: "Top customers by outstanding balance.", Parameters: obj(map[string]any{"limit": integer})},
 		{Name: "get_invoice", Description: "Find one bill by its number.", Parameters: obj(map[string]any{"number": str}, "number")},
@@ -831,7 +837,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err != nil {
 			return "", err
 		}
-		return jsonString(map[string]any{"period": a.Period, "total_paise": res.TotalPaise, "bills": res.Count}), nil
+		return jsonString(map[string]any{
+			"period":         a.Period,
+			"total_paise":    res.TotalPaise,
+			"bills":          res.Count,
+			"paid_paise":     res.PaidPaise,
+			"udhaar_paise":   res.UdhaarPaise,
+			"received_paise": res.ReceivedPaise,
+		}), nil
 
 	case "get_pending_receivables":
 		var a struct {

@@ -1120,6 +1120,41 @@ func TestDeleteItemCleanAndGuarded(t *testing.T) {
 	}
 }
 
+// The today-sales reply must split billed vs received vs udhaar: a ₹200 bill
+// half paid reports ₹100 cash and ₹100 udhaar, not ₹200 cash.
+func TestSalesSummarySplitsPaidAndUdhaar(t *testing.T) {
+	f := newFixture(t)
+	rp := repo.New(f.db)
+	now := time.Now().UTC()
+
+	mustInsert(t, f.db, "invoices", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "customer_id": f.custID,
+		"number": "VF/S1", "fy": "2026-27", "seq": 1,
+		"receivable_paise": int64(2000000), "paid_paise": int64(1000000), "total_paise": int64(2000000),
+		"status": "partial", "issued_at": now,
+		"customer_snapshot": bson.M{"name": "Shyam"},
+	})
+	mustInsert(t, f.db, "payments", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "customer_id": f.custID,
+		"amount_paise": int64(1000000), "mode": "cash",
+		"received_at": now, "created_at": now,
+	})
+
+	sum, err := rp.SalesSummary(context.Background(), f.bizID, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TotalPaise != 2000000 || sum.Count != 1 {
+		t.Fatalf("total = %d bills %d, want 2000000/1", sum.TotalPaise, sum.Count)
+	}
+	if sum.PaidPaise != 1000000 || sum.UdhaarPaise != 1000000 {
+		t.Fatalf("paid = %d udhaar = %d, want 1000000/1000000", sum.PaidPaise, sum.UdhaarPaise)
+	}
+	if sum.ReceivedPaise != 1000000 {
+		t.Fatalf("received = %d, want 1000000", sum.ReceivedPaise)
+	}
+}
+
 // The activity timeline's stock Revert hints come from ItemIDsHavingHistory;
 // it must mirror the DeleteItem guard exactly: any sale or void-reversal
 // movement, or a line in a non-void invoice, blocks removal.

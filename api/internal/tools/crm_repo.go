@@ -277,7 +277,11 @@ func (c *RepoCRM) SalesInRange(ctx context.Context, businessID string, from, to 
 	if err != nil {
 		return SalesResult{}, err
 	}
-	return SalesResult{TotalPaise: summary.TotalPaise, Count: summary.Count}, nil
+	return SalesResult{
+		TotalPaise: summary.TotalPaise, Count: summary.Count,
+		PaidPaise: summary.PaidPaise, UdhaarPaise: summary.UdhaarPaise,
+		ReceivedPaise: summary.ReceivedPaise,
+	}, nil
 }
 
 func (c *RepoCRM) InvoiceByNumber(ctx context.Context, businessID, number string) (InvoiceRef, bool, error) {
