@@ -95,7 +95,11 @@ func (c *Committer) createInvoice(ctx context.Context, req brain.CommitRequest) 
 		snapshot.StateCode = cust.Address.StateCode
 	}
 
-	inv, movements, debit, err := Build(req, snapshot, cfg, newKey())
+	key := strings.TrimSpace(req.IdempotencyKey)
+	if key == "" {
+		key = newKey()
+	}
+	inv, movements, debit, err := Build(req, snapshot, cfg, key)
 	if err != nil {
 		return nil, err
 	}

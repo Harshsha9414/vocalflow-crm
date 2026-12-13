@@ -53,7 +53,7 @@ Add `TestInvoiceCommitIdempotency` to `api/internal/scenario/integration_test.go
 if got := countInvoices(t, db, businessID); got != 1 {
     t.Fatalf("invoices after duplicate commit = %d, want 1", got)
 }
-if first.Number != second.Number || first.ID != second.ID {
+if first.Number != second.Number || first.InvoiceID != second.InvoiceID {
     t.Fatalf("duplicate commit returned a different invoice: %s vs %s", first.Number, second.Number)
 }
 ```

@@ -202,6 +202,52 @@ func count(t *testing.T, db *mongo.Database, coll string, filter bson.M) int64 {
 	return n
 }
 
+// A retried confirmation must return the original invoice, not create a second.
+func TestInvoiceCommitIdempotency(t *testing.T) {
+	f := newFixture(t)
+	committer := commit.New(repo.New(f.db), commit.Config{})
+
+	req := brain.CommitRequest{
+		SessionID:      "ses-idem",
+		BusinessID:     f.bizID.Hex(),
+		UserID:         f.userID.Hex(),
+		IdempotencyKey: "idem-invoice-1",
+		CustomerID:     f.custID.Hex(),
+		CustomerName:   "Shyam",
+		Lines: []brain.CommitLine{{
+			ItemID: f.itemID.Hex(), ItemName: f.itemName, Qty: 20,
+			Unit: "packet", Mode: "rate", RatePaise: 3000,
+		}},
+	}
+
+	first, err := committer.Commit(context.Background(), req)
+	if err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+	second, err := committer.Commit(context.Background(), req)
+	if err != nil {
+		t.Fatalf("second commit: %v", err)
+	}
+	if first.InvoiceID != second.InvoiceID || first.Number != second.Number {
+		t.Fatalf("duplicate commit returned a different invoice: %s vs %s", first.Number, second.Number)
+	}
+	if n := count(t, f.db, "invoices", bson.M{}); n != 1 {
+		t.Fatalf("invoices after duplicate commit = %d, want 1", n)
+	}
+
+	req.IdempotencyKey = "idem-invoice-2"
+	third, err := committer.Commit(context.Background(), req)
+	if err != nil {
+		t.Fatalf("third commit: %v", err)
+	}
+	if third.InvoiceID == first.InvoiceID {
+		t.Fatal("a different idempotency key returned the original invoice")
+	}
+	if n := count(t, f.db, "invoices", bson.M{}); n != 2 {
+		t.Fatalf("invoices after second key = %d, want 2", n)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)
