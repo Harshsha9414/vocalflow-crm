@@ -377,6 +377,9 @@ func (s *sarvamLiveSession) UpdatePrompt(prompt string) error {
 	return s.writeJSON(map[string]any{"event": "config.update", "prompt": prompt})
 }
 
+// Errors exposes the fatal read/vendor errors so the gateway can redial.
+func (s *sarvamLiveSession) Errors() <-chan error { return s.errs }
+
 func (s *sarvamLiveSession) Close() {
 	s.closeOnce.Do(func() {
 		_ = s.writeJSON(map[string]any{"event": "end"})

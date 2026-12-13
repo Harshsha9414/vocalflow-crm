@@ -248,11 +248,34 @@ func (g *Gateway) Serve(ctx context.Context, ws *websocket.Conn, info SessionInf
 		s.sendError("STT_UNAVAILABLE", "Speech recognition is unavailable.", err)
 		return err
 	}
-	s.live = live
+	if err := s.attachLive(live); err != nil {
+		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", err)
+		return err
+	}
+	if er, ok := live.(stt.ErrorReporter); ok {
+		go s.watchSTT(er)
+	}
 
+	// Dictation has no spoken replies; do not pay for two TTS handshakes on the
+	// onboarding path. Conversation sessions keep the warm active+spare pool.
+	if !info.Dictation {
+		pool, err := newTTSPool(ctx, g.TTS, ttsOptions(info.Language), s.onAudio, g.log())
+		if err != nil {
+			metrics.TTSError()
+			s.sendError("TTS_UNAVAILABLE", "Speech output is unavailable.", err)
+			return err
+		}
+		s.pool = pool
+	}
+
+	return s.readLoop()
+}
+
+// attachLive wires a live STT session into this gateway session. It is used on
+// the first dial and after a redial, so the callbacks are registered once.
+func (s *gwSession) attachLive(live stt.LiveSession) error {
 	finalist, ok := live.(stt.FinalListener)
 	if !ok {
-		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", nil)
 		return fmt.Errorf("voice: stt session does not deliver finals incrementally")
 	}
 	finalist.OnFinal(s.onFinal)
@@ -274,19 +297,61 @@ func (g *Gateway) Serve(ctx context.Context, ws *websocket.Conn, info SessionInf
 		})
 	}
 
-	// Dictation has no spoken replies; do not pay for two TTS handshakes on the
-	// onboarding path. Conversation sessions keep the warm active+spare pool.
-	if !info.Dictation {
-		pool, err := newTTSPool(ctx, g.TTS, ttsOptions(info.Language), s.onAudio, g.log())
-		if err != nil {
-			metrics.TTSError()
-			s.sendError("TTS_UNAVAILABLE", "Speech output is unavailable.", err)
-			return err
-		}
-		s.pool = pool
-	}
+	s.mu.Lock()
+	s.live = live
+	s.mu.Unlock()
+	return nil
+}
 
-	return s.readLoop()
+func (s *gwSession) currentLive() stt.LiveSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
+}
+
+// watchSTT redials when the live recogniser dies. It deliberately follows the
+// new session's error channel after a successful redial.
+func (s *gwSession) watchSTT(er stt.ErrorReporter) {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case err, ok := <-er.Errors():
+			if !ok {
+				return
+			}
+			s.sendError("STT_DISCONNECTED", "Speech recognition dropped. Retrying…", err)
+			live := s.redialSTT()
+			if live == nil {
+				return
+			}
+			next, ok := live.(stt.ErrorReporter)
+			if !ok {
+				return
+			}
+			er = next
+		}
+	}
+}
+
+func (s *gwSession) redialSTT() stt.LiveSession {
+	if old := s.currentLive(); old != nil {
+		old.Close()
+	}
+	live, err := s.g.STT.DialLive(s.ctx, stt.Request{
+		Language: s.info.Language,
+		Keyterms: s.info.Keyterms,
+	})
+	if err != nil {
+		s.sendError("STT_UNAVAILABLE", "Speech recognition is unavailable.", err)
+		return nil
+	}
+	if err := s.attachLive(live); err != nil {
+		live.Close()
+		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", err)
+		return nil
+	}
+	return live
 }
 
 func (s *gwSession) readLoop() error {
@@ -302,8 +367,10 @@ func (s *gwSession) readLoop() error {
 			if s.gateMic && s.spk.DropMic() {
 				continue
 			}
-			if err := s.live.WritePCM(pcm16(data)); err != nil {
-				s.g.log().Warn("voice: stt write failed", "err", err)
+			if live := s.currentLive(); live != nil {
+				if err := live.WritePCM(pcm16(data)); err != nil {
+					s.g.log().Warn("voice: stt write failed", "err", err)
+				}
 			}
 
 		case websocket.MessageText:
@@ -690,7 +757,8 @@ func (s *gwSession) bargeIn() {
 // connection-scoped and cannot be updated mid-stream, so the free-text prompt hint
 // is the only mid-session vocabulary lever the socket exposes.
 func (s *gwSession) learnName(name string) {
-	up, ok := s.live.(interface{ UpdatePrompt(string) error })
+	live := s.currentLive()
+	up, ok := live.(interface{ UpdatePrompt(string) error })
 	if !ok {
 		return
 	}
@@ -758,8 +826,8 @@ func (s *gwSession) close() {
 		turn.Cancel()
 		_ = s.g.Manager.Rollback(turn)
 	}
-	if s.live != nil {
-		s.live.Close()
+	if live := s.currentLive(); live != nil {
+		live.Close()
 	}
 	if s.pool != nil {
 		s.pool.Close()

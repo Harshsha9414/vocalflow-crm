@@ -26,6 +26,7 @@ import (
 const (
 	sentinelFinal    = 0xBB
 	sentinelBargeIn  = 0xAA
+	sentinelDrop     = 0xCC
 	oneHundredMillis = 3200 // bytes of 16 kHz PCM16
 )
 
@@ -80,6 +81,8 @@ func newFakeSTT(t *testing.T, final string) *fakeSTT {
 					continue
 				}
 				switch raw[0] {
+				case sentinelDrop:
+					return
 				case sentinelBargeIn:
 					f.record("speech_start")
 					_ = writeJSON(c, map[string]any{
@@ -488,6 +491,26 @@ func TestGatewayTypedTurn(t *testing.T) {
 	audio := h.readUntil("audio", 3*time.Second)
 	if seq, _ := audio["turn_seq"].(float64); seq != 1 {
 		t.Fatalf("typed turn_seq = %v, want 1", audio["turn_seq"])
+	}
+}
+
+func TestGatewayRecoversFromSTTError(t *testing.T) {
+	h := newHarness(t, 10*time.Millisecond)
+	h.readUntil("ready", 2*time.Second)
+
+	h.sendAudio(sentinelDrop)
+
+	errFrame := h.readUntil("error", 2*time.Second)
+	if errFrame["code"] != "STT_DISCONNECTED" {
+		t.Fatalf("error frame = %+v", errFrame)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for h.stt.dials.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.stt.dials.Load() < 2 {
+		t.Fatalf("STT was not redialled: dials=%d", h.stt.dials.Load())
 	}
 }
 

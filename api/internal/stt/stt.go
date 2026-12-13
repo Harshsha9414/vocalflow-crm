@@ -79,6 +79,12 @@ type FinalListener interface {
 	OnFinal(func(Result))
 }
 
+// ErrorReporter is implemented by live sessions that can hand a fatal read or
+// vendor error to the gateway so it can redial instead of hanging.
+type ErrorReporter interface {
+	Errors() <-chan error
+}
+
 // LiveTranscriber is a Transcriber that can also stream.
 type LiveTranscriber interface {
 	Transcriber
