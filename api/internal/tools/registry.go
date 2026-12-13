@@ -231,6 +231,13 @@ func candidateNames(in []Customer) []string {
 	return out
 }
 
+// ambiguousCustomerError turns a multi-candidate resolution into the exact
+// question the model must ask the owner — never "not found", which sends the
+// model asking for a name the owner already gave.
+func ambiguousCustomerError(name string, cands []Customer) error {
+	return fmt.Errorf("customer %q is ambiguous. Ask the owner: %s?", name, strings.Join(candidateNames(cands), " or "))
+}
+
 func itemNames(in []Item) []string {
 	out := make([]string, 0, len(in))
 	for _, it := range in {
@@ -482,11 +489,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		businessID := turn.BusinessID()
 		var customer Customer
 		if a.Customer != "" && !a.Walkin {
-			c, _, err := r.resolveCustomer(ctx, businessID, a.Customer, transcript)
+			c, cands, err := r.resolveCustomer(ctx, businessID, a.Customer, transcript)
 			if err != nil {
 				return "", err
 			}
 			if c.ID == "" {
+				if len(cands) > 0 {
+					return "", ambiguousCustomerError(a.Customer, cands)
+				}
 				return "", fmt.Errorf("customer %q not found", a.Customer)
 			}
 			customer = c
@@ -505,11 +515,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		c, _, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		c, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
 		if c.ID == "" {
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
 			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
@@ -644,7 +657,13 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				return "", err
 			}
 			if c.ID == "" {
-				return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+				if len(cands) > 0 {
+					return "", ambiguousCustomerError(a.Customer, cands)
+				}
+				if len(cands) > 0 {
+					return "", ambiguousCustomerError(a.Customer, cands)
+				}
+				return "", fmt.Errorf("customer %q not found", a.Customer)
 			}
 			cust = c
 		}
@@ -717,7 +736,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		invoices, err := r.CRM.OutstandingInvoices(ctx, turn.BusinessID(), cust.ID)
 		if err != nil {
@@ -837,7 +859,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		rows, err := r.CRM.CustomerLedger(ctx, turn.BusinessID(), cust.ID)
 		if err != nil {
@@ -927,7 +952,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			// No Pending: a note is the deliberate low-risk exception.
@@ -985,7 +1013,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		name, phone := strings.TrimSpace(a.Name), strings.TrimSpace(a.Phone)
 		address, gstin, stateCode := strings.TrimSpace(a.Address), strings.TrimSpace(a.GSTIN), strings.TrimSpace(a.StateCode)
@@ -1197,7 +1228,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Pending = &voice.Pending{
@@ -1278,7 +1312,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			return "", err
 		}
 		if cust.ID == "" {
-			return "", fmt.Errorf("customer %q not found; %d candidate(s)", a.Customer, len(cands))
+			if len(cands) > 0 {
+				return "", ambiguousCustomerError(a.Customer, cands)
+			}
+			return "", fmt.Errorf("customer %q not found", a.Customer)
 		}
 		pay, others, err := r.CRM.FindPayment(ctx, turn.BusinessID(), cust.ID, a.AmountPaise)
 		if err != nil {
