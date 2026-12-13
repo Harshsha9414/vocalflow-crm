@@ -68,6 +68,9 @@ type SessionInfo struct {
 	// Dictation sessions stream transcripts only: no brain turn, no TTS. The
 	// onboarding flow uses this so a filled form cannot trigger a chat reply.
 	Dictation bool
+	// RequireSpeakerVerification turns spoken turns into verified turns: the
+	// utterance audio must match the enrolled voiceprint before Reply runs.
+	RequireSpeakerVerification bool
 }
 
 // Gateway owns the shared clients; one per process.
@@ -90,6 +93,14 @@ type Gateway struct {
 	// SessionSummaries persists the Go-generated summary when a session closes.
 	// Nil disables the feature; the session still works.
 	SessionSummaries SummarySink
+
+	// Verifier gates spoken turns when a session requires speaker
+	// verification. Nil means the feature is not configured and a locked
+	// session fails closed.
+	Verifier SpeakerVerifier
+	// TrustWindow is how long a short utterance may ride on a recent success.
+	// Zero uses DefaultTrustWindow.
+	TrustWindow time.Duration
 
 	// EchoGate drops inbound microphone frames while playback is queued. Keep it
 	// on when the browser's echo cancellation is weak; turn it off when AEC is
@@ -183,9 +194,12 @@ type gwSession struct {
 
 	writeMu sync.Mutex
 
-	mu           sync.Mutex
-	current      *Turn
-	pending      []string
+	mu      sync.Mutex
+	current *Turn
+	pending []string
+	// pendingLang is the language the recogniser heard for the buffered
+	// finals; it rides with them into the next dispatch. Guarded by mu.
+	pendingLang  string
 	finalTimer   *time.Timer
 	turnSeq      int64
 	dictationSeq int64
@@ -193,6 +207,14 @@ type gwSession struct {
 	speaking     bool
 	closed       bool
 	dictation    bool
+
+	// Speaker-verification buffer. Guarded by audioMu, separately from mu,
+	// because readLoop (producer) and runTurn (consumer) touch it from
+	// different goroutines and dispatch is its only consumer.
+	audioMu       sync.Mutex
+	audioBuf      []byte
+	pendingCheck  *speakerPending
+	verifiedUntil time.Time
 
 	// Per-turn telemetry. All fields are guarded by mu.
 	turnStarted       time.Time
@@ -398,6 +420,7 @@ func (s *gwSession) readLoop() error {
 			if s.gateMic && s.spk.DropMic() {
 				continue
 			}
+			s.appendSpeakerAudio(data)
 			if live := s.currentLive(); live != nil {
 				if err := live.WritePCM(pcm16(data)); err != nil {
 					s.g.log().Warn("voice: stt write failed", "err", err)
@@ -420,6 +443,10 @@ func (s *gwSession) readLoop() error {
 				// Client-side VAD heard the owner while audio was playing. This is
 				// the only interrupt signal available when the echo gate is on.
 				s.bargeIn()
+			case "utterance_end":
+				// Start verifying now so it overlaps the final-gap wait. The
+				// buffer itself is only consumed at dispatch.
+				s.startEarlySpeakerCheck()
 			case "finalize":
 				s.submitControl("finalize bill")
 			case "cancel":
@@ -465,6 +492,11 @@ func (s *gwSession) onFinal(res stt.Result) {
 		seq = s.dictationSeq
 	}
 	s.pending = append(s.pending, text)
+	// Keep the language the recogniser detected for this segment; the latest
+	// segment wins when one turn spans several.
+	if res.Language != "" {
+		s.pendingLang = res.Language
+	}
 	s.sttFinalAt = time.Now()
 	if s.finalTimer != nil {
 		s.finalTimer.Stop()
@@ -493,13 +525,20 @@ func (s *gwSession) dispatch() {
 	text := strings.Join(s.pending, " ")
 	dictation := s.dictation
 	seq := s.dictationSeq
+	pendingLang := s.pendingLang
 	s.pending = nil
+	s.pendingLang = ""
 	s.finalTimer = nil
 	s.mu.Unlock()
 
 	if strings.TrimSpace(text) == "" {
 		return
 	}
+
+	// Dispatch is the only consumer of the speaker buffer: everything since
+	// the previous dispatch belongs to this turn, and nothing a client sends
+	// in between (start, text, barge_in) can clear it.
+	audio, pendingCheck := s.takeSpeakerAudio()
 
 	// Dictation feeds a form: emit the joined transcript once and do not create
 	// a chat turn. A turn would make the general assistant answer onboarding
@@ -514,10 +553,10 @@ func (s *gwSession) dispatch() {
 	if s.isSpeaking() {
 		s.bargeIn()
 	}
-	go s.runTurn(text)
+	go s.runTurn(text, pendingLang, audio, pendingCheck)
 }
 
-func (s *gwSession) runTurn(text string) {
+func (s *gwSession) runTurn(text, detectedLang string, audio []byte, pendingCheck *speakerPending) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	start := time.Now()
@@ -529,6 +568,9 @@ func (s *gwSession) runTurn(text string) {
 	}
 	turn.SetIdentity(s.info.BusinessID, s.info.UserID)
 	turn.SetVocabHook(func(name string) { s.learnName(name) })
+	// The recogniser's per-utterance detection travels with the turn, so the
+	// brain can answer in the language the owner actually spoke.
+	turn.SetDetectedLanguage(detectedLang)
 
 	s.mu.Lock()
 	s.current = turn
@@ -562,6 +604,15 @@ func (s *gwSession) runTurn(text string) {
 		}
 		s.mu.Unlock()
 	}()
+
+	// Voice lock: a spoken turn is verified before the brain sees it. A
+	// blocked turn is rolled back here, so no tool, draft or write can run.
+	if block := s.enforceSpeaker(audio, pendingCheck); block != nil {
+		outcome = telemetry.Error
+		s.sendSpeakerBlock(turnCtx, block)
+		_ = s.g.Manager.Rollback(turn)
+		return
+	}
 
 	brainStart := time.Now()
 	reply, err := s.g.Reply.Reply(telCtx, turn, text, st)

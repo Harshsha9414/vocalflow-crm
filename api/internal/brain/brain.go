@@ -957,6 +957,9 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 	if system == "" {
 		system = defaultSystem
 	}
+	if lang := turn.DetectedLanguage(); lang != "" {
+		system += "\n\nThe owner just spoke in " + spokenLanguageName(lang) + ". Reply in that same language, even if the last turn was in another."
+	}
 	system += "\n\nOpen draft: " + draftBriefLive(st)
 
 	// Tier 3 then Tier 2, rendered into an explicit context-only block. The static
@@ -1180,6 +1183,19 @@ func draftBriefLive(st voice.State) string {
 		brief += " · AWAITING CONFIRMATION — nothing is saved until the owner confirms: " + st.Pending.Prompt
 	}
 	return brief
+}
+
+// spokenLanguageName renders the recogniser's BCP-47 code as a language name
+// the model understands.
+func spokenLanguageName(bcp47 string) string {
+	switch {
+	case strings.HasPrefix(bcp47, "hi"):
+		return "Hindi"
+	case strings.HasPrefix(bcp47, "en"):
+		return "English"
+	default:
+		return bcp47
+	}
 }
 
 func recentLines(st voice.State, max int) string {

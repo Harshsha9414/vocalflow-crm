@@ -46,12 +46,6 @@ const STATUS: Record<Phase, { en: string; hi: string }> = {
   committed: { en: "Saved", hi: "सेव हो गया" },
 };
 
-const LANGUAGES: { id: string; label: string; hint: string }[] = [
-  { id: "en", label: "English", hint: "English" },
-  { id: "hi", label: "हिंदी", hint: "Hindi" },
-  { id: "hinglish", label: "Hinglish", hint: "Hindi + English" },
-];
-
 export default function VoicePage() {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>("idle");
@@ -73,7 +67,9 @@ export default function VoicePage() {
   const [me, setMe] = useState<Me | null>(null);
   const [meta, setMeta] = useState<Meta | null>(null);
   const [lang, setLang] = useState<Lang>("en");
-  const [selectedLanguage, setSelectedLanguage] = useState("en");
+  // The recogniser auto-detects the spoken language (hinglish → Sarvam `auto`),
+  // so the page no longer picks one.
+  const [selectedLanguage, setSelectedLanguage] = useState("hinglish");
   const [level, setLevel] = useState(0);
 
   const sockRef = useRef<VoiceSocket | null>(null);
@@ -126,10 +122,8 @@ export default function VoicePage() {
           setReconnectAttempt(null);
           setError(null);
           resumeVad();
-          if (event.languages?.length && !event.languages.includes(languageRef.current)) {
-            setSelectedLanguage(event.default_language ?? event.languages[0]);
-            languageRef.current = event.default_language ?? event.languages[0];
-          }
+          // The spoken language is fixed to auto-detect; a ready frame cannot
+          // switch it any more.
           break;
         case "listening":
           setPhase((p) => (p === "capturing" ? p : "listening"));
@@ -228,9 +222,10 @@ export default function VoicePage() {
         setMeta(info);
         const chosen = normalizeLang(m.business?.ui_language);
         setLang(chosen);
-        const voice = m.business?.voice_language || (chosen === "hi" ? "hi" : "hinglish");
-        setSelectedLanguage(voice);
-        languageRef.current = voice;
+        // Auto-detect is the only spoken mode: the stored voice_language
+        // preference no longer narrows the recogniser.
+        setSelectedLanguage("hinglish");
+        languageRef.current = "hinglish";
         void refreshRecent();
       })
       .catch((err) => {
@@ -546,37 +541,15 @@ export default function VoicePage() {
           )}
         </p>
 
+        {/* The recogniser auto-detects Hindi / English / Hinglish per utterance,
+            so there is no spoken-language selector any more. */}
         {languages.length > 1 ? (
-          <section className="mt-5 rounded-3xl border border-line bg-white p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">{t("Spoken language", "बोलने की भाषा")}</p>
-                <p className="text-xs text-muted">
-                  {t("Changes the next turn, not the app language.", "अगले काम पर लागू होगा, ऐप की भाषा नहीं बदलेगी।")}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                {LANGUAGES.filter((l) => languages.includes(l.id)).map((l) => (
-                  <button
-                    key={l.id}
-                    onClick={() => {
-                      setSelectedLanguage(l.id);
-                      languageRef.current = l.id;
-                      sockRef.current?.close();
-                      sockRef.current = null;
-                    }}
-                    className={`h-10 rounded-full border px-4 text-sm font-medium transition ${
-                      selectedLanguage === l.id
-                        ? "border-ink bg-ink text-white"
-                        : "border-line bg-white hover:border-ink"
-                    }`}
-                  >
-                    {l.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
+          <p className="mt-4 text-xs text-muted">
+            {t(
+              "I understand Hindi, English and Hinglish automatically — just speak.",
+              "मैं हिंदी, English और Hinglish अपने आप समझता हूँ — बस बोलिए।",
+            )}
+          </p>
         ) : (
           <p className="mt-4 text-xs text-muted">
             {t(

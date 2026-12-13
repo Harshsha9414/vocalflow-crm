@@ -424,6 +424,32 @@ func TestDraftGateOpenedMidTurnSpeaksThePrompt(t *testing.T) {
 	}
 }
 
+// The recogniser's per-utterance language detection must steer the reply: the
+// model is told which language the owner just spoke, so a Hindi turn after an
+// English turn still answers in Hindi.
+func TestDetectedLanguageSteersTheReply(t *testing.T) {
+	h := newHarness(t)
+	h.turn.SetDetectedLanguage("hi-IN")
+	st, _ := h.manager.Resume(context.Background(), "ses-1")
+
+	if _, err := h.brain.Reply(context.Background(), h.turn, "shyam ke paise aaye", st); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.chat.lastReq.System, "Hindi") {
+		t.Fatalf("the detected language did not reach the model: %q", h.chat.lastReq.System)
+	}
+
+	// A turn with no detection stays unpinned.
+	g := newHarness(t)
+	gst, _ := g.manager.Resume(context.Background(), "ses-1")
+	if _, err := g.brain.Reply(context.Background(), g.turn, "how much stock", gst); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(g.chat.lastReq.System, "Reply in that same language") {
+		t.Fatal("an undetected language must not pin the reply language")
+	}
+}
+
 // Three items in one breath become three lines in one draft.
 func TestMultiItemSingleTurn(t *testing.T) {
 	h := newHarness(t)

@@ -61,6 +61,10 @@ type Turn struct {
 	bizID  string
 	userID string
 	vocab  func(string)
+	// detected is the language the recogniser heard for this turn's audio
+	// ("hi-IN", "en-IN", …). Empty means unknown: the brain then uses its
+	// defaults instead of pinning the reply language.
+	detected string
 
 	mu     sync.Mutex
 	closed bool
@@ -108,6 +112,20 @@ func (t *Turn) Seq() int64               { return t.seq }
 func (t *Turn) SessionID() string        { return t.sessionID }
 func (t *Turn) Context() context.Context { return t.ctx }
 func (t *Turn) Canceled() bool           { return t.ctx.Err() != nil }
+
+// SetDetectedLanguage records the language the recogniser heard for this
+// turn. It is set by the gateway from the STT result, never from the client.
+func (t *Turn) SetDetectedLanguage(language string) {
+	t.mu.Lock()
+	t.detected = language
+	t.mu.Unlock()
+}
+
+func (t *Turn) DetectedLanguage() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.detected
+}
 
 // Finish releases the turn without settling it. Safe to call more than once.
 // Use it on error paths; use Manager.Settle on success.
