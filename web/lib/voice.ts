@@ -170,7 +170,8 @@ export type ServerEvent =
   | CommittedEvent
   | ErrorEvent
   | ListeningEvent
-  | PongEvent;
+  | PongEvent
+  | { type: "reply"; text: string; turn_seq?: number };
 
 type Listener = (event: ServerEvent) => void;
 

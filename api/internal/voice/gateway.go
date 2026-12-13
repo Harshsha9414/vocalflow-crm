@@ -644,6 +644,10 @@ func (s *gwSession) runTurn(text, detectedLang string, audio []byte, pendingChec
 		outcome = o
 	}
 
+	// The owner reads along while the assistant speaks: ship the exact spoken
+	// text as a card before the audio starts.
+	_ = s.sendJSON(map[string]any{"type": "reply", "turn_seq": turn.Seq(), "text": reply})
+
 	if err := s.speak(turnCtx, reply); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			outcome = telemetry.BargeIn

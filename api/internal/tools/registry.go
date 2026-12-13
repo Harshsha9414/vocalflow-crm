@@ -180,11 +180,19 @@ func latinName(kind, name string) error {
 }
 
 // resolveCustomer returns an exact customer, or asks the entity gate to choose
-// when the resolver produced 2–5 plausible names.
+// when the resolver produced 2–5 plausible names. An exact name that is also
+// the prefix of another customer ("aman" with "aman sharma" also present) is
+// never silently resolved: the owner must be asked which one they meant.
 func (r *Registry) resolveCustomer(ctx context.Context, businessID, name, utterance string) (Customer, []Customer, error) {
 	exact, candidates, err := r.CRM.FindCustomer(ctx, businessID, name)
 	if err != nil || exact.ID != "" || len(candidates) < 2 || r.Entity == nil {
 		return exact, candidates, err
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range candidates {
+		if strings.EqualFold(strings.TrimSpace(c.Name), lower) {
+			return exact, candidates, nil
+		}
 	}
 	picked, ok, err := r.Entity.Pick(ctx, candidateNames(candidates), utterance)
 	if err != nil || !ok {

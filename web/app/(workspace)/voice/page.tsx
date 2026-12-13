@@ -51,6 +51,7 @@ export default function VoicePage() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [ready, setReady] = useState<ReadyEvent | null>(null);
   const [transcript, setTranscript] = useState("");
+  const [replies, setReplies] = useState<{ text: string; at: number }[]>([]);
   const [assistant, setAssistant] = useState<"idle" | "speaking" | "interrupted" | "reconnecting">("idle");
   const [reconnectAttempt, setReconnectAttempt] = useState<number | null>(null);
   // Newest turn seen by the UI. A late frame from an older turn must not overwrite
@@ -124,6 +125,10 @@ export default function VoicePage() {
           resumeVad();
           // The spoken language is fixed to auto-detect; a ready frame cannot
           // switch it any more.
+          break;
+        case "reply":
+          // The exact text the assistant is speaking, shown as a card.
+          setReplies((r) => [...r.slice(-5), { text: event.text, at: Date.now() }]);
           break;
         case "listening":
           setPhase((p) => (p === "capturing" ? p : "listening"));
@@ -631,18 +636,24 @@ export default function VoicePage() {
           </div>
         ) : null}
 
-        {transcript ? (
-          <div aria-live="polite" className="mt-8 rounded-3xl border border-line bg-white p-5">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs uppercase tracking-[0.18em] text-muted">{t("I heard", "मैंने सुना")}</p>
-              {rawTranscript ? <Badge tone="warn">cleaned up</Badge> : null}
-            </div>
-            <p className="mt-2 text-lg leading-relaxed">“{transcript}”</p>
-            {rawTranscript ? (
-              <p className="mt-2 text-xs leading-relaxed text-muted">
-                Raw: “{rawTranscript}”
-              </p>
-            ) : null}
+        {replies.length > 0 ? (
+          <div aria-live="polite" className="mt-8 space-y-2">
+            {replies.map((r, i) => (
+              <div
+                key={`${r.at}-${i}`}
+                className="rounded-3xl border border-line bg-white p-4 shadow-sm"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-vermillion/10 text-[10px] font-bold text-vermillion">
+                    V
+                  </span>
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
+                    Vocalflow
+                  </p>
+                </div>
+                <p className="mt-2 text-[15px] leading-relaxed">{r.text}</p>
+              </div>
+            ))}
           </div>
         ) : null}
 

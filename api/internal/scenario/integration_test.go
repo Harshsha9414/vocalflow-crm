@@ -1028,7 +1028,7 @@ func TestDeleteCustomerWithHistoryIsBlocked(t *testing.T) {
 	if n := count(t, f.db, "customers", bson.M{"_id": f.custID}); n != 1 {
 		t.Fatal("a customer with history was deleted")
 	}
-	if !strings.Contains(reply, "बिल") {
+	if !strings.Contains(reply, "bills or payments") {
 		t.Fatalf("the reason was not spoken: %q", reply)
 	}
 }
@@ -1115,7 +1115,7 @@ func TestDeleteItemCleanAndGuarded(t *testing.T) {
 	if n := count(t, g.db, "items", bson.M{"_id": g.itemID}); n != 1 {
 		t.Fatal("an item with sales was deleted")
 	}
-	if !strings.Contains(reply, "बिक्री") {
+	if !strings.Contains(reply, "sales") {
 		t.Fatalf("the reason was not spoken: %q", reply)
 	}
 }
@@ -1200,6 +1200,58 @@ func TestItemIDsHavingHistoryMirrorsDeleteGuard(t *testing.T) {
 	}
 	if !has[g.itemID] {
 		t.Fatal("an item inside a non-void invoice was not flagged")
+	}
+}
+
+// "aman" with both "Aman" and "Aman Sharma" present is ambiguous even though
+// it exactly resolves: both candidates come back so the owner is asked.
+func TestFindCustomerExactPrefixIsAmbiguous(t *testing.T) {
+	f := newFixture(t)
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "name": "Aman Sharma",
+		"name_normalized": "aman sharma", "balance_paise": int64(0), "is_walkin": false,
+	})
+	// The fixture's Shyam stays; add plain Aman via a second insert with the
+	// fixture custID renamed? The fixture customer is "Shyam". Insert "Aman".
+	amanID := primitive.NewObjectID()
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": amanID, "business_id": f.bizID, "name": "Aman",
+		"name_normalized": "aman", "balance_paise": int64(0), "is_walkin": false,
+	})
+
+	rp := repo.New(f.db)
+	crm := tools.NewRepoCRM(rp)
+
+	// Exact "aman" + prefix "aman sharma" → candidates, never a silent pick.
+	exact, cands, err := crm.FindCustomer(context.Background(), f.bizID.Hex(), "aman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact.ID != "" || len(cands) != 2 {
+		t.Fatalf("exact=%q candidates=%d, want empty + 2", exact.Name, len(cands))
+	}
+
+	// A full name is not ambiguous: exact wins with no candidates.
+	exact, cands, err = crm.FindCustomer(context.Background(), f.bizID.Hex(), "aman sharma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact.Name != "Aman Sharma" || len(cands) != 0 {
+		t.Fatalf("exact=%q candidates=%d, want Aman Sharma + 0", exact.Name, len(cands))
+	}
+
+	// A prefix of a different word does not create ambiguity ("amanjeet").
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": primitive.NewObjectID(), "business_id": f.bizID, "name": "Amanjeet",
+		"name_normalized": "amanjeet", "balance_paise": int64(0), "is_walkin": false,
+	})
+	exact, cands, err = crm.FindCustomer(context.Background(), f.bizID.Hex(), "aman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = exact
+	if len(cands) != 2 {
+		t.Fatalf("candidates=%d, want 2 (Amanjeet must not match the aman prefix)", len(cands))
 	}
 }
 

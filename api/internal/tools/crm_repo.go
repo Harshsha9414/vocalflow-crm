@@ -48,7 +48,30 @@ func (c *RepoCRM) FindCustomer(ctx context.Context, businessID, name string) (Cu
 		return Customer{}, nil, nil
 	}
 	if ranked[0].Tier == 1 {
-		return toCustomer(visible[ranked[0].Index]), nil, nil
+		exact := toCustomer(visible[ranked[0].Index])
+		// An exact match that is also the prefix of another customer ("aman"
+		// vs "aman sharma") is ambiguous even though it resolves: the owner
+		// said a name that two records claim. Both go back as candidates so
+		// the caller asks instead of guessing.
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower != "" {
+			for i, cu := range visible {
+				if i == ranked[0].Index {
+					continue
+				}
+				if strings.HasPrefix(strings.ToLower(cu.Name), lower+" ") {
+					out := []Customer{exact}
+					for j, other := range visible {
+						if j == ranked[0].Index || !strings.HasPrefix(strings.ToLower(other.Name), lower+" ") {
+							continue
+						}
+						out = append(out, toCustomer(other))
+					}
+					return Customer{}, out, nil
+				}
+			}
+		}
+		return exact, nil, nil
 	}
 	out := make([]Customer, 0, len(ranked))
 	for _, c := range ranked {
