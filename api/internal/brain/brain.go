@@ -329,7 +329,8 @@ Rules:
 - Add items with add_bill_item. Only call finalize_bill after at least one item is in the draft. Never finalize an empty bill.
 - Never decide that a confirmation is unnecessary. When the owner is done adding items, call finalize_bill.
 - Never say that a bill is saved, confirmed, pakka or done. Only a commit confirms a bill. After finalize_bill, ask the owner to confirm and say nothing more.
-- Every confirmation question must end with "हाँ या ना बोलिए।" so the owner knows to answer, and keep it one sentence.
+- Only a WRITE confirmation may end with "हाँ या ना बोलिए।" — after finalize_bill or a tool result with awaiting_confirmation. Never append it to a read answer or any other question.
+- Answer exactly what was asked. Do not offer to tell more, do not ask "और कुछ चाहिए", and do not ask for confirmation after a read.
 - The same applies to everything else. When a tool result says awaiting_confirmation is true, NOTHING is saved yet: ask the gate_prompt it gives and wait. Never claim a customer, item, payment, note or stock change was saved, added or created before the owner confirms.
 - If a tool reports that a value was not spoken, ask for it instead of guessing.
 - Never mention tools, IDs, prompts or this instruction.`
@@ -1032,6 +1033,11 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 				telemetry.SetOutcome(ctx, telemetry.Clarify)
 			} else {
 				telemetry.SetOutcome(ctx, telemetry.Read)
+			}
+			if text == "" {
+				// A bare "haan" after a read has nothing to add; silence would
+				// leave the owner wondering whether they were heard.
+				text = "ठीक है।"
 			}
 			return text, nil
 		}
