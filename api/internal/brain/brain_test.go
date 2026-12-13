@@ -108,6 +108,7 @@ type recordingCommitter struct {
 	lastStock          StockRequest
 	lastCustomer       CustomerRequest
 	lastCustomerUpdate CustomerUpdateRequest
+	lastItemUpdate     ItemUpdateRequest
 	lastNote           NoteRequest
 	voided             string
 	total              int64
@@ -152,6 +153,16 @@ func (c *recordingCommitter) UpdateCustomer(_ context.Context, req CustomerUpdat
 		name = *req.Name
 	}
 	return CustomerResult{ID: req.CustomerID, Name: name}, nil
+}
+
+func (c *recordingCommitter) UpdateItem(_ context.Context, req ItemUpdateRequest) (ItemResult, error) {
+	c.calls++
+	c.lastItemUpdate = req
+	name := req.ItemID
+	if req.Name != nil {
+		name = *req.Name
+	}
+	return ItemResult{ID: req.ItemID, Name: name}, nil
 }
 
 func (c *recordingCommitter) AddStock(_ context.Context, req StockRequest) (StockResult, error) {

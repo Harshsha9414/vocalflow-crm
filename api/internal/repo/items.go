@@ -150,6 +150,37 @@ func (r *Repo) ItemHasHistory(ctx context.Context, businessID, itemID primitive.
 
 // DeleteItem removes an untouched catalogue entry and its movements. Items
 // with bills or sales are refused with ErrItemHasHistory.
+// UpdateItem applies an allowlisted patch and writes its audit event in the
+// same transaction.
+func (r *Repo) UpdateItem(ctx context.Context, businessID, itemID primitive.ObjectID, set bson.M, audit models.AuditEvent) (*models.Item, error) {
+	sess, err := r.db.Client().StartSession()
+	if err != nil {
+		return nil, err
+	}
+	defer sess.EndSession(ctx)
+
+	_, err = sess.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		res, err := r.db.Collection("items").UpdateOne(sc,
+			bson.M{"_id": itemID, "business_id": businessID},
+			bson.M{"$set": set},
+		)
+		if err != nil {
+			return nil, err
+		}
+		if res.MatchedCount == 0 {
+			return nil, ErrNotFound
+		}
+		if err := r.writeAudit(sc, audit); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.ItemByID(ctx, businessID, itemID)
+}
+
 func (r *Repo) DeleteItem(ctx context.Context, businessID, itemID, userID primitive.ObjectID) error {
 	if blocked, err := r.ItemHasHistory(ctx, businessID, itemID); err != nil {
 		return err

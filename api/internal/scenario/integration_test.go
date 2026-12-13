@@ -448,6 +448,36 @@ func TestUpdateCustomerPersistsAndAudits(t *testing.T) {
 	}
 }
 
+// A voice price/GST correction must persist and leave one audit event.
+func TestUpdateItemPersistsAndAudits(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	raw := json.RawMessage(`{"item":"biscuits","sell_price_paise":4500,"gst_rate_bp":500}`)
+
+	if _, err := f.brain.Registry.Call(ctx, f.turn, f.state(t),
+		"update_item_draft", raw, "biscuits ka rate 45 rupaye kilo kar do"); err != nil {
+		t.Fatalf("update item tool: %v", err)
+	}
+	if _, err := f.brain.Reply(ctx, f.turn, "haan", f.state(t)); err != nil {
+		t.Fatalf("confirm item update: %v", err)
+	}
+
+	rp := repo.New(f.db)
+	item, err := rp.ItemByID(ctx, f.bizID, f.itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.SellPricePaise != 4500 || item.GSTRateBP != 500 {
+		t.Fatalf("item = price %d gst %d, want 4500/500", item.SellPricePaise, item.GSTRateBP)
+	}
+	if n := count(t, f.db, "audit_log", bson.M{"business_id": f.bizID, "action": "item.update"}); n != 1 {
+		t.Fatalf("item.update audit = %d, want 1", n)
+	}
+	if n := count(t, f.db, "items", bson.M{"business_id": f.bizID, "name": "biscuits"}); n != 1 {
+		t.Fatalf("items named biscuits = %d, want 1", n)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)

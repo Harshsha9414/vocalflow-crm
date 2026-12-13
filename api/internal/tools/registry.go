@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"vocalflow/api/internal/billing"
 	"vocalflow/api/internal/memory"
 	"vocalflow/api/internal/payments"
 	"vocalflow/api/internal/validate"
@@ -280,6 +281,7 @@ func (r *Registry) Specs() []Spec {
 		{Name: "create_note", Description: "Save a plain note on a customer. No confirmation is needed; it has no money or stock effect.", Parameters: obj(map[string]any{"customer": str, "body": str}, "customer", "body")},
 		{Name: "create_customer_draft", Description: "Prepare a new customer. name is required; phone and address are optional.", Parameters: obj(map[string]any{"name": str, "phone": str, "address": str}, "name")},
 		{Name: "update_customer_draft", Description: "Prepare a correction to an existing customer. Only pass the fields the owner wants to change: name, phone, address, gstin or state_code.", Parameters: obj(map[string]any{"customer": str, "name": str, "phone": str, "address": str, "gstin": str, "state_code": str}, "customer")},
+		{Name: "update_item_draft", Description: "Prepare a correction to an existing stock item. Only pass the fields the owner wants to change: name, unit, sell_price_paise, cost_price_paise, gst_rate_bp, low_stock_threshold or aliases.", Parameters: obj(map[string]any{"item": str, "name": str, "unit": str, "sell_price_paise": integer, "cost_price_paise": integer, "gst_rate_bp": integer, "low_stock_threshold": num, "aliases": map[string]any{"type": "array", "items": str}}, "item")},
 		{Name: "add_stock_draft", Description: "Add stock for an existing item, or create a new item when the product does not exist yet. qty is the quantity received; unit defaults to the item's unit (or piece for a new item).", Parameters: obj(map[string]any{
 			"item": str, "qty": num, "unit": str, "rate_paise": integer,
 			"opening": map[string]any{"type": "boolean"},
@@ -363,7 +365,7 @@ func (r *Registry) SpecsForDomain(domain string) []Spec {
 			names[n] = true
 		}
 	case "stock_and_customers":
-		for _, n := range []string{"add_stock_draft", "create_customer_draft", "update_customer_draft", "create_note", "delete_customer_draft", "delete_item_draft"} {
+		for _, n := range []string{"add_stock_draft", "create_customer_draft", "update_customer_draft", "update_item_draft", "create_note", "delete_customer_draft", "delete_item_draft"} {
 			names[n] = true
 		}
 	case "analytics_reads":
@@ -988,6 +990,78 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "customer.update",
 				ProposalID: fmt.Sprintf("cust-upd-%d", turn.Seq()),
+				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
+				OpenedSeq:  turn.Seq(),
+			}
+			return nil
+		})
+
+	case "update_item_draft":
+		var a struct {
+			Item              string   `json:"item"`
+			Name              string   `json:"name"`
+			Unit              string   `json:"unit"`
+			SellPricePaise    *int64   `json:"sell_price_paise"`
+			CostPricePaise    *int64   `json:"cost_price_paise"`
+			GSTRateBP         *int     `json:"gst_rate_bp"`
+			LowStockThreshold *float64 `json:"low_stock_threshold"`
+			Aliases           []string `json:"aliases"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return "", err
+		}
+		item, cands, err := r.resolveItem(ctx, turn.BusinessID(), a.Item, transcript)
+		if err != nil {
+			return "", err
+		}
+		if item.ID == "" {
+			return "", fmt.Errorf("item %q not found; %d candidate(s)", a.Item, len(cands))
+		}
+		name, unit := strings.TrimSpace(a.Name), strings.TrimSpace(a.Unit)
+		if name == "" && unit == "" && a.SellPricePaise == nil && a.CostPricePaise == nil &&
+			a.GSTRateBP == nil && a.LowStockThreshold == nil && len(a.Aliases) == 0 {
+			return "", fmt.Errorf("what should I change for %s?", item.Name)
+		}
+		if a.GSTRateBP != nil && !billing.ValidRate(*a.GSTRateBP) {
+			return "", fmt.Errorf("GST rate must be 0, 5, 12, 18 or 28 percent")
+		}
+		parts := []string{item.Name}
+		if name != "" {
+			parts = append(parts, "नाम: "+name)
+		}
+		if unit != "" {
+			parts = append(parts, "इकाई: "+unit)
+		}
+		if a.SellPricePaise != nil {
+			parts = append(parts, fmt.Sprintf("भाव: %.2f रुपये", float64(*a.SellPricePaise)/100))
+		}
+		if a.CostPricePaise != nil {
+			parts = append(parts, fmt.Sprintf("लागत: %.2f रुपये", float64(*a.CostPricePaise)/100))
+		}
+		if a.GSTRateBP != nil {
+			parts = append(parts, fmt.Sprintf("GST: %.2f%%", float64(*a.GSTRateBP)/100))
+		}
+		if a.LowStockThreshold != nil {
+			parts = append(parts, fmt.Sprintf("कम स्टॉक: %.2f", *a.LowStockThreshold))
+		}
+		if len(a.Aliases) > 0 {
+			parts = append(parts, "उपनाम: "+strings.Join(a.Aliases, ", "))
+		}
+		return r.mutate(turn, transcript, func(st *voice.State) error {
+			st.Draft = voice.Draft{
+				Kind: "stock", StockItemID: item.ID, StockItemName: item.Name,
+				UpdateItemID:            item.ID,
+				UpdateItemName:          name,
+				UpdateItemUnit:          unit,
+				UpdateSellPricePaise:    a.SellPricePaise,
+				UpdateCostPricePaise:    a.CostPricePaise,
+				UpdateGSTRateBP:         a.GSTRateBP,
+				UpdateLowStockThreshold: a.LowStockThreshold,
+				UpdateItemAliases:       a.Aliases,
+			}
+			st.Pending = &voice.Pending{
+				Kind:       "item.update",
+				ProposalID: fmt.Sprintf("item-upd-%d", turn.Seq()),
 				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
 				OpenedSeq:  turn.Seq(),
 			}

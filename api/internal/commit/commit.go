@@ -642,6 +642,95 @@ func (c *Committer) UpdateCustomer(ctx context.Context, req brain.CustomerUpdate
 	return brain.CustomerResult{ID: updated.ID.Hex(), Name: updated.Name}, nil
 }
 
+// UpdateItem applies a partial correction and writes its audit event with the
+// change.
+func (c *Committer) UpdateItem(ctx context.Context, req brain.ItemUpdateRequest) (brain.ItemResult, error) {
+	businessID, err := primitive.ObjectIDFromHex(req.BusinessID)
+	if err != nil {
+		return brain.ItemResult{}, fmt.Errorf("commit: business id: %w", err)
+	}
+	itemID, err := primitive.ObjectIDFromHex(req.ItemID)
+	if err != nil {
+		return brain.ItemResult{}, fmt.Errorf("commit: item id: %w", err)
+	}
+	userID, err := primitive.ObjectIDFromHex(req.UserID)
+	if err != nil {
+		return brain.ItemResult{}, fmt.Errorf("commit: user id: %w", err)
+	}
+
+	set := bson.M{"updated_at": time.Now().UTC()}
+	changed := false
+	if req.Name != nil {
+		name, err := validate.Name(*req.Name)
+		if err != nil {
+			return brain.ItemResult{}, fmt.Errorf("commit: %w", err)
+		}
+		set["name"] = name
+		set["name_normalized"] = validate.NormalizeName(name)
+		changed = true
+	}
+	if req.Unit != nil {
+		unit := strings.TrimSpace(*req.Unit)
+		if unit == "" {
+			return brain.ItemResult{}, fmt.Errorf("commit: unit is required")
+		}
+		set["unit"] = unit
+		changed = true
+	}
+	if req.SellPricePaise != nil {
+		if *req.SellPricePaise < 0 {
+			return brain.ItemResult{}, fmt.Errorf("commit: price cannot be negative")
+		}
+		set["sell_price_paise"] = *req.SellPricePaise
+		changed = true
+	}
+	if req.CostPricePaise != nil {
+		if *req.CostPricePaise < 0 {
+			return brain.ItemResult{}, fmt.Errorf("commit: cost cannot be negative")
+		}
+		set["cost_price_paise"] = *req.CostPricePaise
+		changed = true
+	}
+	if req.GSTRateBP != nil {
+		if !billing.ValidRate(*req.GSTRateBP) {
+			return brain.ItemResult{}, fmt.Errorf("commit: unsupported GST rate")
+		}
+		set["gst_rate_bp"] = *req.GSTRateBP
+		changed = true
+	}
+	if req.LowStockThreshold != nil {
+		if *req.LowStockThreshold < 0 {
+			return brain.ItemResult{}, fmt.Errorf("commit: threshold cannot be negative")
+		}
+		set["low_stock_threshold"] = *req.LowStockThreshold
+		changed = true
+	}
+	if len(req.Aliases) > 0 {
+		aliases := make([]string, 0, len(req.Aliases))
+		for _, a := range req.Aliases {
+			if a = strings.TrimSpace(a); a != "" {
+				aliases = append(aliases, a)
+			}
+		}
+		if len(aliases) > 0 {
+			set["aliases"] = aliases
+			changed = true
+		}
+	}
+	if !changed {
+		return brain.ItemResult{}, fmt.Errorf("commit: no item fields to update")
+	}
+
+	updated, err := c.repo.UpdateItem(ctx, businessID, itemID, set, models.AuditEvent{
+		BusinessID: businessID, UserID: userID, Action: "item.update",
+		TargetKind: "item", TargetID: itemID, At: time.Now().UTC(),
+	})
+	if err != nil {
+		return brain.ItemResult{}, err
+	}
+	return brain.ItemResult{ID: updated.ID.Hex(), Name: updated.Name}, nil
+}
+
 // CreateCustomer writes one customer. The name is whatever the owner said; the
 // phone is normalised to digits, and a duplicate phone is refused by the
 // repository's unique index rather than silently merged.

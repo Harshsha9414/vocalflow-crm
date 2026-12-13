@@ -61,6 +61,16 @@ type Draft struct {
 	UpdateCustomerGSTIN     string `json:"update_customer_gstin,omitempty"`
 	UpdateCustomerStateCode string `json:"update_customer_state_code,omitempty"`
 
+	// An item-update draft carries only the fields to change.
+	UpdateItemID            string   `json:"update_item_id,omitempty"`
+	UpdateItemName          string   `json:"update_item_name,omitempty"`
+	UpdateItemUnit          string   `json:"update_item_unit,omitempty"`
+	UpdateSellPricePaise    *int64   `json:"update_sell_price_paise,omitempty"`
+	UpdateCostPricePaise    *int64   `json:"update_cost_price_paise,omitempty"`
+	UpdateGSTRateBP         *int     `json:"update_gst_rate_bp,omitempty"`
+	UpdateLowStockThreshold *float64 `json:"update_low_stock_threshold,omitempty"`
+	UpdateItemAliases       []string `json:"update_item_aliases,omitempty"`
+
 	// A stock draft is a single movement, not a list.
 	StockItemID    string  `json:"stock_item_id,omitempty"`
 	StockItemName  string  `json:"stock_item_name,omitempty"`

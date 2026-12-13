@@ -137,6 +137,7 @@ type Committer interface {
 	AddStock(ctx context.Context, req StockRequest) (StockResult, error)
 	CreateCustomer(ctx context.Context, req CustomerRequest) (CustomerResult, error)
 	UpdateCustomer(ctx context.Context, req CustomerUpdateRequest) (CustomerResult, error)
+	UpdateItem(ctx context.Context, req ItemUpdateRequest) (ItemResult, error)
 	CreateNote(ctx context.Context, req NoteRequest) error
 }
 
@@ -186,6 +187,25 @@ type CustomerUpdateRequest struct {
 	Address    *string
 	GSTIN      *string
 	StateCode  *string
+}
+
+// ItemUpdateRequest is a partial correction. Nil means unchanged.
+type ItemUpdateRequest struct {
+	BusinessID        string
+	UserID            string
+	ItemID            string
+	Name              *string
+	Unit              *string
+	SellPricePaise    *int64
+	CostPricePaise    *int64
+	GSTRateBP         *int
+	LowStockThreshold *float64
+	Aliases           []string
+}
+
+type ItemResult struct {
+	ID   string
+	Name string
 }
 
 // StockRequest is one stock movement ready to write.
@@ -511,6 +531,50 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			})
 			if err != nil {
 				return "ग्राहक अपडेट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+			}
+			if err := b.Manager.Apply(turn, func(s *voice.State) error {
+				s.Draft = voice.Draft{}
+				s.Pending = nil
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			turn.NotifyVocab(res.Name)
+			telemetry.SetOutcome(ctx, telemetry.Committed)
+			return res.Name + " अपडेट हो गया।", nil
+		case Reject:
+			if err := b.Manager.Apply(turn, func(s *voice.State) error {
+				s.Draft = voice.Draft{}
+				s.Pending = nil
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			return "ठीक है, अपडेट नहीं किया।", nil
+		}
+	}
+
+	// 1a-octies. An item-update gate is open.
+	if st.Pending != nil && st.Pending.Kind == "item.update" {
+		out, _, err := b.confirmOutcome(ctx, st.Pending.Prompt, draftBrief(st), transcript, route)
+		if err != nil {
+			out = Disambiguate
+		}
+		switch out {
+		case Accept:
+			res, err := b.Committer.UpdateItem(ctx, ItemUpdateRequest{
+				BusinessID: turn.BusinessID(), UserID: turn.UserID(),
+				ItemID:            st.Draft.UpdateItemID,
+				Name:              optionalString(st.Draft.UpdateItemName),
+				Unit:              optionalString(st.Draft.UpdateItemUnit),
+				SellPricePaise:    st.Draft.UpdateSellPricePaise,
+				CostPricePaise:    st.Draft.UpdateCostPricePaise,
+				GSTRateBP:         st.Draft.UpdateGSTRateBP,
+				LowStockThreshold: st.Draft.UpdateLowStockThreshold,
+				Aliases:           st.Draft.UpdateItemAliases,
+			})
+			if err != nil {
+				return "आइटम अपडेट नहीं हो पाया। फिर कोशिश कीजिए।", nil
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}

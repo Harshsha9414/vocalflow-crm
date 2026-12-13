@@ -15,6 +15,10 @@ var (
 
 var allowedRates = map[int]bool{0: true, 500: true, 1200: true, 1800: true, 2800: true}
 
+// ValidRate reports whether bp is a GST rate this product supports. Voice
+// corrections use the same allowlist as invoice lines.
+func ValidRate(bp int) bool { return allowedRates[bp] }
+
 type LineInput struct {
 	ItemID      string
 	Name        string
