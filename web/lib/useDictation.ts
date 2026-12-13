@@ -91,7 +91,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
     try {
       let sock = sockRef.current;
       if (!sock) {
-        sock = new VoiceSocket("dictation");
+        sock = new VoiceSocket("dictation", languageRef.current);
         sock.on(handleEvent);
         sockRef.current = sock;
       }

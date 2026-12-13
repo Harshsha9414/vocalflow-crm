@@ -8,6 +8,7 @@ import {
   type AudioSink,
   type ServerFrame,
 } from "./voiceStream";
+import { withVoiceLanguage } from "./voiceUrl";
 export type ProviderInfo = {
   name: string;
   available: boolean;
@@ -172,14 +173,19 @@ type Listener = (event: ServerEvent) => void;
 
 export type VoiceMode = "conversation" | "dictation";
 
-export function voiceURL(sessionID?: string, mode: VoiceMode = "conversation"): string {
+export function voiceURL(
+  sessionID?: string,
+  mode: VoiceMode = "conversation",
+  language?: string,
+): string {
   const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
   const url = `${base.replace(/^http/, "ws")}/ws/voice`;
   const params = new URLSearchParams();
   if (sessionID) params.set("session_id", sessionID);
   if (mode === "dictation") params.set("mode", "dictation");
   const query = params.toString();
-  return query ? `${url}?${query}` : url;
+  const withMode = query ? `${url}?${query}` : url;
+  return withVoiceLanguage(withMode, language);
 }
 
 export function voiceSessionID(): string {
@@ -321,9 +327,11 @@ export class VoiceSocket {
   private link = new LinkController();
   private reconnectTimer: number | null = null;
   private mode: VoiceMode;
+  private language: string;
 
-  constructor(mode: VoiceMode = "conversation") {
+  constructor(mode: VoiceMode = "conversation", language = "en") {
     this.mode = mode;
+    this.language = language;
   }
 
   connect(): Promise<void> {
@@ -337,7 +345,7 @@ export class VoiceSocket {
 
     this.connecting = new Promise<void>((resolve, reject) => {
       let settled = false;
-      const ws = new WebSocket(voiceURL(this.sessionID || undefined, this.mode));
+      const ws = new WebSocket(voiceURL(this.sessionID || undefined, this.mode, this.language));
       ws.binaryType = "arraybuffer";
       this.ws = ws;
 

@@ -55,7 +55,7 @@ const SUGGESTIONS: Record<string, { label: string; command: string }[]> = {
   ],
 };
 
-export default function VoiceDock() {
+export default function VoiceDock({ language = "en" }: { language?: string }) {
   const router = useRouter();
   const { context } = useVoiceContextStore();
   const [open, setOpen] = useState(false);
@@ -227,12 +227,17 @@ export default function VoiceDock() {
       await sockRef.current.connect();
       return sockRef.current;
     }
-    const socket = new VoiceSocket();
+    const socket = new VoiceSocket("conversation", language);
     socket.on((message) => handlerRef.current(message));
     await socket.connect();
     sockRef.current = socket;
     return socket;
-  }, []);
+  }, [language]);
+
+  useEffect(() => {
+    sockRef.current?.close();
+    sockRef.current = null;
+  }, [language]);
 
   const start = useCallback(async () => {
     // Mic toggle: tapping while live pauses the mic, tapping again resumes.

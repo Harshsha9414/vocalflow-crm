@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -102,6 +103,15 @@ func (h *Handlers) claimVoiceSession(ctx context.Context, requested, userID stri
 	return newGatewaySessionID()
 }
 
+func gatewayLanguage(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case stt.LanguageEnglish, stt.LanguageHindi, stt.LanguageHinglish:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return stt.LanguageHinglish
+	}
+}
+
 // gatewayWS is the sole voice socket: authenticated, origin-checked, and served by
 // the full-duplex gateway.
 func (h *Handlers) gatewayWS(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +147,7 @@ func (h *Handlers) gatewayWS(w http.ResponseWriter, r *http.Request) {
 	info := voice.SessionInfo{
 		SessionID: h.claimVoiceSession(r.Context(), r.URL.Query().Get("session_id"), user.ID.Hex()),
 		UserID:    user.ID.Hex(),
-		Language:  stt.LanguageHinglish,
+		Language:  gatewayLanguage(r.URL.Query().Get("language")),
 		Keyterms:  h.gatewayKeyterms(r.Context(), business),
 		Dictation: r.URL.Query().Get("mode") == "dictation",
 	}

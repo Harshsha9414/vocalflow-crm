@@ -270,7 +270,7 @@ export default function VoicePage() {
       await sockRef.current.connect();
       return sockRef.current;
     }
-    const sock = new VoiceSocket();
+    const sock = new VoiceSocket("conversation", languageRef.current);
     sock.on((event) => handlerRef.current(event));
     // A second, additive listener: streaming state only. It cannot disturb the
     // existing handler, which still owns transcripts and cards.
@@ -559,6 +559,8 @@ export default function VoicePage() {
                     onClick={() => {
                       setSelectedLanguage(l.id);
                       languageRef.current = l.id;
+                      sockRef.current?.close();
+                      sockRef.current = null;
                     }}
                     className={`h-10 rounded-full border px-4 text-sm font-medium transition ${
                       selectedLanguage === l.id
