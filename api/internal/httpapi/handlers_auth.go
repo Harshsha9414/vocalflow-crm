@@ -227,3 +227,20 @@ func (h *Handlers) allowStrict(ctx context.Context, key string, limit int64, win
 	}
 	return n <= limit, nil
 }
+
+// allowSoft is a fixed-window limiter that fails open. Onboarding must keep
+// working when Redis is degraded: the call is authenticated, the transcript is
+// capped, and the model client has its own timeout.
+func (h *Handlers) allowSoft(ctx context.Context, key string, limit int64, window time.Duration) bool {
+	n, err := h.rdb.Incr(ctx, key).Result()
+	if err != nil {
+		h.log.Warn("rate limiter unavailable; allowing", "err", err)
+		return true
+	}
+	if n == 1 {
+		if err := h.rdb.Expire(ctx, key, window).Err(); err != nil {
+			h.log.Warn("rate limiter expire", "err", err)
+		}
+	}
+	return n <= limit
+}

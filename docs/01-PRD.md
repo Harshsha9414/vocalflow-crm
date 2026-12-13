@@ -92,15 +92,16 @@ Each requirement is testable. IDs are stable and referenced by tests.
 
 | ID | Requirement |
 |---|---|
-| FR-ONB-00 | **Before** onboarding begins, a visual language gate offers हिंदी / English / Hinglish, each label in its own script. It is the only text-first screen in the product |
-| FR-ONB-01 | After signup and language selection, the app asks for the company name by voice, then repeats it back for confirmation |
-| FR-ONB-02 | Saying "no" or a new name re-prompts; saying "yes" commits the name |
-| FR-ONB-03 | The same confirm loop applies to industry, selected from a fixed list of 12 Indian SMB categories plus "other" |
+| FR-ONB-00 | **Before** onboarding begins, a visual language gate offers हिंदी / English / Hinglish, each label in its own script. It is the only text-first screen; the remaining steps are silent confirmation cards |
+| FR-ONB-01 | After signup and language selection, the app asks for the company name. A voice answer is transcribed, sent to the LLM for extraction, and shown on a confirmation card |
+| FR-ONB-02 | The card offers Confirm, Say again and Edit. Nothing is saved until Confirm; an invalid extraction never shows Confirm |
+| FR-ONB-03 | The same card loop applies to industry. The LLM maps the answer to one of 12 Indian SMB categories plus "other", and the server validates the stable id |
 | FR-ONB-04 | The chosen language drives every subsequent string and the default STT language hint |
 | FR-ONB-05 | Onboarding is resumable: a dropped connection resumes at the same step, not from the start |
-| FR-ONB-06 | In Silent Mode, steps 01–03 render as a text prompt plus Yes / No, and still accept a spoken "haan" / "nahi" |
-| FR-ONB-07 | The UPI ID for the invoice QR is captured by voice, skippable, pattern-validated, and editable later |
+| FR-ONB-06 | Onboarding is silent: no TTS. Every question is text on a card, the card shows the raw transcript and the extracted value, and a Type answer path is always available |
+| FR-ONB-07 | The UPI ID for the invoice QR is captured by voice or typing, parsed deterministically (never sent to the LLM), pattern-validated, skippable, and editable later |
 | FR-ONB-08 | A DPDP consent screen (terms, privacy notice, voice-processing disclosure) precedes the language gate and records its accepted version |
+| FR-ONB-09 | Every step can be skipped. The server stores `en`, "`<owner>'s Shop`", `other` and `upi_deferred` respectively; the owner can edit these later in Settings |
 
 ### 6.2 Customers — `FR-CUS`
 

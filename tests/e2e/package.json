@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node full-suite.mjs"
+    "test": "node full-suite.mjs",
+    "test:onboarding": "node onboarding-card.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.1"

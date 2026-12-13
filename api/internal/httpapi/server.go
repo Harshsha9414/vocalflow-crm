@@ -21,6 +21,7 @@ import (
 	"vocalflow/api/internal/ai"
 	"vocalflow/api/internal/auth"
 	"vocalflow/api/internal/config"
+	"vocalflow/api/internal/onboarding"
 	"vocalflow/api/internal/repo"
 	"vocalflow/api/internal/stt"
 	"vocalflow/api/internal/voice"
@@ -36,18 +37,19 @@ type ctxKey string
 const userIDKey ctxKey = "uid"
 
 type Handlers struct {
-	cfg       config.Config
-	db        *mongo.Database
-	rdb       *redis.Client
-	repo      *repo.Repo
-	tokens    *auth.TokenIssuer
-	modes     ai.Modes
-	stt       stt.Transcriber
-	llm       *ai.LLM
-	log       *slog.Logger
-	dummyHash string
-	gateway   *voice.Gateway
-	decisions *ai.Decisions
+	cfg           config.Config
+	db            *mongo.Database
+	rdb           *redis.Client
+	repo          *repo.Repo
+	tokens        *auth.TokenIssuer
+	modes         ai.Modes
+	stt           stt.Transcriber
+	llm           *ai.LLM
+	log           *slog.Logger
+	dummyHash     string
+	gateway       *voice.Gateway
+	decisions     *ai.Decisions
+	onboardingSvc *onboarding.Service
 }
 
 // Option customises the handler set without changing the long-standing New
@@ -70,16 +72,17 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 	dummyHash, _ := auth.HashPassword("timing-equalisation-only")
 
 	h := &Handlers{
-		cfg:       cfg,
-		db:        db,
-		rdb:       rdb,
-		repo:      repo.New(db),
-		tokens:    auth.NewTokenIssuer(cfg.JWTSecret, 7*24*time.Hour),
-		modes:     modes,
-		stt:       transcriber,
-		llm:       llm,
-		log:       log,
-		dummyHash: dummyHash,
+		cfg:           cfg,
+		db:            db,
+		rdb:           rdb,
+		repo:          repo.New(db),
+		tokens:        auth.NewTokenIssuer(cfg.JWTSecret, 7*24*time.Hour),
+		modes:         modes,
+		stt:           transcriber,
+		llm:           llm,
+		log:           log,
+		dummyHash:     dummyHash,
+		onboardingSvc: onboarding.NewService(llm),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -97,6 +100,8 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 
 	mux.Handle("GET /v1/me", h.requireAuth(http.HandlerFunc(h.me)))
 	mux.Handle("PATCH /v1/me/business", h.requireAuth(http.HandlerFunc(h.saveBusiness)))
+	mux.Handle("POST /v1/onboarding/interpret", h.requireAuth(http.HandlerFunc(h.interpretOnboarding)))
+	mux.Handle("POST /v1/onboarding/skip", h.requireAuth(http.HandlerFunc(h.skipOnboarding)))
 
 	mux.Handle("GET /v1/customers", h.requireAuth(http.HandlerFunc(h.listCustomers)))
 	mux.Handle("POST /v1/customers", h.requireAuth(http.HandlerFunc(h.createCustomer)))

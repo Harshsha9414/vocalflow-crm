@@ -81,6 +81,8 @@ Clears the cookie.
 ```
 
 `step` walks `language → company_name → industry → upi → done`. Onboarding is resumable (FR-ONB-05).
+The UI is silent: there is no TTS. A voice answer is transcribed, sent to
+`POST /onboarding/interpret`, and shown on a confirmation card.
 
 ### `PATCH /me/business`
 
@@ -101,6 +103,45 @@ flexibility the product actually needs.
 
 Validation is a JSON schema; unknown fields are rejected (not silently dropped) so a client bug is
 visible immediately.
+
+### `POST /onboarding/interpret`
+
+Turns one finalized transcript into one proposed answer. It never writes; the client saves the value
+with `PATCH /me/business` only after the owner taps **Confirm** on the card.
+
+```json
+// request
+{ "step": "company_name", "transcript": "mera dukaan ka naam Sharma Hardware hai", "language": "hinglish" }
+
+// response
+{ "value": "Sharma Hardware", "valid": true, "confidence": 0.99, "source": "llm", "reason": "" }
+```
+
+- The LLM extracts `language`, `company_name` and `industry`. `upi` is parsed deterministically and
+  never sent to the LLM.
+- `valid=false` means the client shows **Retry** / **Edit**, not **Confirm**.
+- `source` is `llm`, `deterministic` or `fallback`. If the LLM is unavailable or returns an invalid
+  value, a deterministic parser tries the answer; the card can still proceed.
+- A stale step returns `409 STEP_MISMATCH` with `details.current_step`; the client reloads `/me`.
+- Transcripts are capped at 1,000 characters and the endpoint is rate-limited per user.
+
+### `POST /onboarding/skip`
+
+Applies the server-owned default for one step and returns the updated `me` payload.
+
+```json
+{ "step": "company_name" }
+```
+
+| Step | Default |
+|---|---|
+| `language` | `ui_language: "en"`, `voice_language: "en"` |
+| `company_name` | `"<owner's signup name>'s Shop"` |
+| `industry` | `"other"` |
+| `upi` | `upi_deferred: true` |
+
+The default goes through the same allowlist, validation and `SaveBusiness` path as a typed answer.
+A stale step returns `409 STEP_MISMATCH` just like interpret.
 
 ---
 

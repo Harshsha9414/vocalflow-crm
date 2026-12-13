@@ -41,6 +41,12 @@ const (
 	// "bees packet biscuits" into one answer.
 	DefaultFinalGap = 900 * time.Millisecond
 
+	// DefaultDictationGap joins segments of a spoken form answer. Dictation has
+	// no turn to dispatch, so without this gap a name or UPI ID split by a pause
+	// would be delivered as two "final" transcripts and the client would act on
+	// the first one.
+	DefaultDictationGap = 600 * time.Millisecond
+
 	// audioSampleRate is both what we ask Sarvam for and what the client plays.
 	audioSampleRate = 16000
 )
@@ -77,8 +83,9 @@ type Gateway struct {
 	Reply   Responder
 	Log     *slog.Logger
 
-	FinalGap    time.Duration
-	BargeInTail time.Duration
+	FinalGap     time.Duration
+	DictationGap time.Duration
+	BargeInTail  time.Duration
 
 	// SessionSummaries persists the Go-generated summary when a session closes.
 	// Nil disables the feature; the session still works.
@@ -132,6 +139,13 @@ func (g *Gateway) gap() time.Duration {
 		return g.FinalGap
 	}
 	return DefaultFinalGap
+}
+
+func (g *Gateway) dictationGap() time.Duration {
+	if g.DictationGap > 0 {
+		return g.DictationGap
+	}
+	return DefaultDictationGap
 }
 
 func (g *Gateway) tail() time.Duration {
@@ -349,10 +363,19 @@ func (s *gwSession) onFinal(res stt.Result) {
 	if s.finalTimer != nil {
 		s.finalTimer.Stop()
 	}
-	s.finalTimer = time.AfterFunc(s.g.gap(), s.dispatch)
+	gap := s.g.gap()
+	typ := "final"
+	if s.dictation {
+		// Dictation acts on one joined answer, not one segment. Send the segment
+		// as an interim caption and let dispatch emit the single final after the
+		// speaker has stopped.
+		gap = s.g.dictationGap()
+		typ = "partial"
+	}
+	s.finalTimer = time.AfterFunc(gap, s.dispatch)
 	s.mu.Unlock()
 
-	_ = s.sendJSON(map[string]any{"type": "final", "text": text, "turn_seq": seq})
+	_ = s.sendJSON(map[string]any{"type": typ, "text": text, "turn_seq": seq})
 }
 
 func (s *gwSession) dispatch() {
@@ -363,6 +386,7 @@ func (s *gwSession) dispatch() {
 	}
 	text := strings.Join(s.pending, " ")
 	dictation := s.dictation
+	seq := s.dictationSeq
 	s.pending = nil
 	s.finalTimer = nil
 	s.mu.Unlock()
@@ -371,10 +395,11 @@ func (s *gwSession) dispatch() {
 		return
 	}
 
-	// Dictation feeds a form: the final transcript was already sent to the
-	// client by onFinal. Turning it into a chat turn would make the general
-	// assistant answer onboarding questions out loud.
+	// Dictation feeds a form: emit the joined transcript once and do not create
+	// a chat turn. A turn would make the general assistant answer onboarding
+	// questions out loud, which is exactly what the silent flow forbids.
 	if dictation {
+		_ = s.sendJSON(map[string]any{"type": "final", "text": text, "turn_seq": seq})
 		return
 	}
 

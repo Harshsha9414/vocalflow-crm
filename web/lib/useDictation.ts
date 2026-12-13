@@ -58,6 +58,7 @@ export function useDictation({ language, onTranscript, onError }: Options) {
     }
     if (event.type === "error") {
       activeRef.current = false;
+      void vadRef.current?.pause();
       setState("error");
       setError(event.message_en);
       errorRef.current?.(event.message_en);

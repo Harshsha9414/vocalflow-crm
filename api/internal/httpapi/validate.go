@@ -14,30 +14,6 @@ var (
 	stateRe  = regexp.MustCompile(`^[0-9]{2}$`)
 )
 
-// The 12 categories offered at onboarding, plus "other". Stored as stable
-// snake_case ids; the client owns the display strings in both languages.
-var industries = map[string]bool{
-	"kirana":            true,
-	"hardware":          true,
-	"sanitary":          true,
-	"garments":          true,
-	"electronics":       true,
-	"mobile":            true,
-	"medical":           true,
-	"auto_parts":        true,
-	"building_material": true,
-	"stationery":        true,
-	"cosmetics":         true,
-	"food_supply":       true,
-	"other":             true,
-}
-
-var uiLanguages = map[string]bool{
-	"hi":       true,
-	"en":       true,
-	"hinglish": true,
-}
-
 func normalize(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }

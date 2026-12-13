@@ -246,21 +246,33 @@ never requires reading a button.
 
 Both languages maintained. Hindi is business Hindi (Hinglish register), not literary Hindi.
 
-### 5.1 Onboarding
+### 5.1 Onboarding — silent cards
+
+Onboarding speaks nothing. Each question is text on a card; the owner taps **Speak answer**,
+**Type answer**, or **Skip this step**. A voice answer is transcribed, sent to the LLM (except UPI,
+which is parsed deterministically), and shown on a verification card with **Confirm**, **Say again**
+and **Edit**. Nothing is saved until Confirm.
 
 | # | Hindi | English | When |
 |---|---|---|---|
-| O1 | नमस्ते! शुरू करने के लिए नीचे टैप करें। | Hello! Tap below to start. | Tap-to-start |
-| O2 | आपकी कंपनी का नाम क्या है? | What is your company's name? | First question |
-| O3 | आपकी कंपनी का नाम **{name}** है। सही है? | Your company is **{name}**. Is that right? | Read-back |
-| O4 | ठीक है, फिर से बोलिए। | Okay, say it again. | After "no" |
-| O5 | आपका धंधा किस चीज़ का है? जैसे — हार्डवेयर, कपड़ा, किराना, मेडिकल। | What does your business sell? For example — hardware, cloth, grocery, medical. | Industry |
-| O6 | **{industry}** — सही है? | **{industry}** — correct? | Read-back |
-| O7 | आपका UPI ID क्या है? बिल पर QR कोड इसी से बनेगा। | What's your UPI ID? The QR code on your bills will use it. | UPI capture |
-| O8 | बढ़िया! अब आप बोलकर ग्राहक जोड़ सकते हैं, स्टॉक जोड़ सकते हैं, या बिल बना सकते हैं। | Great! Now you can add a customer, add stock, or make a bill — just by speaking. | Done |
+| O1 | अपनी भाषा चुनिए | Choose your language | Language gate; tap or speak |
+| O2 | आपके धंधे का नाम क्या है? | What is your business called? | Company-name question |
+| O3 | मैंने सुना: **{transcript}** · धंधे का नाम: **{name}** | I heard: **{transcript}** · Business name: **{name}** | Company-name card |
+| O4 | आपका धंधा क्या बेचता है? | What does your business sell? | Industry question |
+| O5 | मैंने सुना: **{transcript}** · श्रेणी: **{industry}** | I heard: **{transcript}** · Industry: **{industry}** | Industry card |
+| O6 | आपकी UPI ID क्या है? | What is your UPI ID? | UPI question |
+| O7 | मैंने सुना: **{transcript}** · UPI ID: **{upi}** | I heard: **{transcript}** · UPI ID: **{upi}** | UPI card |
+| O8 | — | Opening your shop… | After Confirm |
 
-UPI capture is skippable ("baad mein") and repeatable from settings. A misheard VPA is worse than a
-missing one: if the parsed string doesn't match a VPA pattern, we re-ask rather than store it.
+The card always shows the raw transcript, so the owner can see what was heard. **Type answer** is
+available on every step, even when the microphone or STT is unavailable.
+
+Skip defaults: language `en`, business name "`<owner>'s Shop`", industry `other`, UPI deferred. A
+skipped value can be changed later in Settings.
+
+UPI capture is skippable and repeatable from Settings. A misheard VPA is worse than a missing one:
+if the deterministic parser cannot produce a valid VPA, the card asks for Retry or Edit rather than
+storing a guess. The UPI transcript is never sent to the LLM.
 
 ### 5.2 Working turns
 

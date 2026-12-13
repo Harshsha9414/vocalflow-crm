@@ -8,6 +8,14 @@ export type Onboarding = {
   step: Step;
 };
 
+export type OnboardingAnswer = {
+  value: string;
+  valid: boolean;
+  confidence: number;
+  source: "llm" | "deterministic" | "fallback";
+  reason?: string;
+};
+
 export type Business = {
   id: string;
   name: string;
@@ -309,6 +317,22 @@ export const api = {
 
   patchBusiness: (body: Record<string, unknown>) =>
     request<Me>("/v1/me/business", { method: "PATCH", body: JSON.stringify(body) }),
+
+  interpretOnboarding: (body: {
+    step: Exclude<Step, "done">;
+    transcript: string;
+    language: string;
+  }) =>
+    request<OnboardingAnswer>("/v1/onboarding/interpret", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  skipOnboardingStep: (step: Exclude<Step, "done">) =>
+    request<Me>("/v1/onboarding/skip", {
+      method: "POST",
+      body: JSON.stringify({ step }),
+    }),
 
   listCustomers: () => request<{ customers: Customer[] }>("/v1/customers"),
   listItems: () => request<{ items: Item[] }>("/v1/items"),

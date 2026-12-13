@@ -1,6 +1,9 @@
 package httpapi
 
-import "vocalflow/api/internal/models"
+import (
+	"vocalflow/api/internal/models"
+	"vocalflow/api/internal/onboarding"
+)
 
 type userDTO struct {
 	ID    string `json:"id"`
@@ -67,17 +70,6 @@ func toBusinessDTO(b *models.Business) *businessDTO {
 // onboardingFor is the single source of truth for "what does this business still
 // need". The client renders `step`; it never decides the order itself.
 func onboardingFor(b *models.Business) onboardingDTO {
-	if b == nil || b.UILanguage == "" {
-		return onboardingDTO{Required: true, Step: "language"}
-	}
-	if b.Name == "" {
-		return onboardingDTO{Required: true, Step: "company_name"}
-	}
-	if b.Industry == "" {
-		return onboardingDTO{Required: true, Step: "industry"}
-	}
-	if b.UPIID == "" && !b.UPIDeferred {
-		return onboardingDTO{Required: true, Step: "upi"}
-	}
-	return onboardingDTO{Required: false, Step: "done"}
+	step := onboarding.Next(b)
+	return onboardingDTO{Required: step != onboarding.StepDone, Step: string(step)}
 }

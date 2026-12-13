@@ -10,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"vocalflow/api/internal/models"
+	"vocalflow/api/internal/onboarding"
 	"vocalflow/api/internal/repo"
 )
 
@@ -45,40 +46,46 @@ func (h *Handlers) saveBusiness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	set, apiE := h.buildBusinessPatch(in)
+	payload, apiE := h.applyBusinessPatch(r.Context(), uid, in)
 	if apiE != nil {
 		h.fail(w, apiE)
 		return
 	}
+	writeJSON(w, http.StatusOK, payload)
+}
 
-	user, err := h.repo.UserByID(r.Context(), uid)
+// applyBusinessPatch is shared by the normal PATCH /v1/me/business flow and the
+// skip endpoint. A skip is not a bypass: it runs through the same allowlist,
+// validation and persistence path as a typed answer.
+func (h *Handlers) applyBusinessPatch(ctx context.Context, uid primitive.ObjectID, in map[string]any) (meDTO, *apiErr) {
+	set, apiE := h.buildBusinessPatch(in)
+	if apiE != nil {
+		return meDTO{}, apiE
+	}
+
+	user, err := h.repo.UserByID(ctx, uid)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, "AUTH_REQUIRED", "Session is no longer valid.", nil)
-			return
+			return meDTO{}, &apiErr{status: http.StatusUnauthorized, code: "AUTH_REQUIRED", message: "Session is no longer valid."}
 		}
 		h.log.Error("load user", "err", err)
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not load your account.", nil)
-		return
+		return meDTO{}, &apiErr{status: http.StatusInternalServerError, code: "INTERNAL", message: "Could not load your account."}
 	}
 
-	if _, err := h.repo.SaveBusiness(r.Context(), user, set); err != nil {
+	if _, err := h.repo.SaveBusiness(ctx, user, set); err != nil {
 		if errors.Is(err, repo.ErrBusinessExists) {
-			writeError(w, http.StatusConflict, "BUSINESS_EXISTS", "This account already has a business.", nil)
-			return
+			return meDTO{}, &apiErr{status: http.StatusConflict, code: "BUSINESS_EXISTS", message: "This account already has a business."}
 		}
 		h.log.Error("save business", "err", err)
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not save your business details.", nil)
-		return
+		return meDTO{}, &apiErr{status: http.StatusInternalServerError, code: "INTERNAL", message: "Could not save your business details."}
 	}
 
-	payload, err := h.mePayload(r.Context(), uid)
+	payload, err := h.mePayload(ctx, uid)
 	if err != nil {
 		h.log.Error("me payload after business save", "err", err)
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "Saved, but the account could not be reloaded.", nil)
-		return
+		return meDTO{}, &apiErr{status: http.StatusInternalServerError, code: "INTERNAL", message: "Saved, but the account could not be reloaded."}
 	}
-	writeJSON(w, http.StatusOK, payload)
+	return payload, nil
 }
 
 func (h *Handlers) mePayload(ctx context.Context, uid primitive.ObjectID) (meDTO, error) {
@@ -130,7 +137,7 @@ func (h *Handlers) buildBusinessPatch(in map[string]any) (bson.M, *apiErr) {
 
 		case "ui_language", "voice_language":
 			s, ok := v.(string)
-			if !ok || !uiLanguages[s] {
+			if !ok || !onboarding.IsLanguage(s) {
 				return nil, fieldErr(k, "Language must be en, hi or hinglish.")
 			}
 			set[k] = s
@@ -144,7 +151,7 @@ func (h *Handlers) buildBusinessPatch(in map[string]any) (bson.M, *apiErr) {
 
 		case "industry":
 			s, ok := v.(string)
-			if !ok || !industries[s] {
+			if !ok || !onboarding.IsIndustry(s) {
 				return nil, fieldErr(k, "Unknown industry.")
 			}
 			set["industry"] = s

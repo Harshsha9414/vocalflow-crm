@@ -144,8 +144,8 @@ These rules explain most of the implementation choices:
 | `/` | Public landing with sign-up and sign-in links |
 | `/signup` | Name, email, password, DPDP consent version |
 | `/login` | Email and password |
-| `/onboarding` | Voice-only four-step setup: language, business name, industry, UPI |
-| `/language` | Legacy route; redirects to `/onboarding` now that language is chosen by voice |
+| `/onboarding` | Silent four-step setup: language, business name, industry, UPI. Voice answers go STT → LLM → confirmation card; there is no TTS |
+| `/language` | Legacy route; redirects to `/onboarding` |
 
 Signup creates the user and records `dpdp_consent_at` plus `dpdp_consent_version`. There is no email
 verification in this MVP. The business record is created during onboarding, together with the hidden
@@ -401,8 +401,9 @@ Invalid or cross-tenant IDs are ignored/rejected, never trusted.
   idempotency keys and the repository enforces them.
 - Two consecutive failures open the typed input automatically.
 - A reconnecting socket reloads the pending proposal on its first `start`.
-- The mic is a toggle everywhere (voice console, floating dock, onboarding): tap while
-  live to mute, tap again to resume.
+- The mic is a toggle in the voice console and floating dock. Onboarding uses an explicit
+  **Speak answer** button per card, plus a **Type answer** fallback; it never opens the mic
+  automatically.
 - Every confirmation card carries a `warnings` array (never null); the UI renders
   similar-name, no-phone, new-item and destructive warnings from it.
 
@@ -746,6 +747,8 @@ All protected routes require the session cookie. JSON errors have the shape:
 |---|---|---|
 | `GET` | `/v1/me` | User, business, onboarding step |
 | `PATCH` | `/v1/me/business` | Creates on first call, updates afterwards; allowlisted fields |
+| `POST` | `/v1/onboarding/interpret` | Turns one transcript into one proposed answer (LLM for name/industry/language, deterministic for UPI); never writes |
+| `POST` | `/v1/onboarding/skip` | Applies the server-owned default for one step and returns the updated account |
 
 ### 10.3 Customers, notes and ledger
 
@@ -854,7 +857,8 @@ input/intent/confidence, Groq calls with models and timings, page context, and w
 `"debug": true` on its messages.
 
 `mode` is `command` by default. `dictation` is used during voice onboarding before a business exists:
-audio is transcribed and returned, but no command is executed.
+audio is transcribed and returned, but no command is executed. Segments are joined after a short
+gap and delivered as one final transcript so a name or UPI ID split by a pause is not truncated.
 
 Context fields: `page`, `customer_id`, `invoice_id`, `item_id`. IDs are validated against the
 authenticated business.
@@ -1417,6 +1421,7 @@ The web build reads `NEXT_PUBLIC_API_URL` at build time.
 | Accuracy | `make eval` | Intent/slot accuracy and zero money errors |
 | Load | `make load` | Turn machine concurrency and latency |
 | Browser | `make e2e` | Real Chrome signup, onboarding, voice, stock, invoice, payments, queries, export, demo, recovery, accessibility, mobile |
+| Onboarding cards | `cd tests/e2e && npm run test:onboarding` | Skip-all to `/app`, typed card flow with zero speech calls, and the real LLM interpret endpoint |
 | Auth attack suite | `node tests/e2e/audit-auth-security.mjs` | Token forgery/revocation, CSRF, IDOR, XSS, CSV injection, rate limits, WebSocket |
 | CRM audits | `node tests/e2e/audit-*.mjs` | API contracts, UI actions, links, edge cases, auth UI |
 
