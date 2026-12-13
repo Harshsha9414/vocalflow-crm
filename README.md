@@ -20,7 +20,17 @@ verified against what the owner actually said, committed transactionally with an
 and an audit trail, and reversible from the activity timeline. It is deliberately **not** a
 generic sales CRM — no leads, pipelines or territories. It is a working shop system.
 
-<!-- ✏️ TODO: add a demo GIF / 90-second video link here — a voice demo is the project's best pitch. -->
+## 🎬 See it in action
+
+![Vocalflow walkthrough — dashboard, customers, ledger, activity and the voice console](docs/assets/demo.gif)
+
+The full-quality video: [`docs/assets/demo.mp4`](docs/assets/demo.mp4)
+
+| Dashboard | Customer record with ledger & udhaar |
+|---|---|
+| ![Dashboard](docs/assets/dashboard.png) | ![Customer record](docs/assets/customer-detail.png) |
+| **Activity timeline with Revert** | **GST invoice** |
+| ![Activity](docs/assets/activity.png) | ![Invoice](docs/assets/invoice.png) |
 
 ---
 
