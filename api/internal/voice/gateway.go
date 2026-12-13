@@ -404,6 +404,10 @@ func (s *gwSession) redialSTT() stt.LiveSession {
 		s.sendError("STT_UNSUPPORTED", "This recogniser cannot stream transcripts.", err)
 		return nil
 	}
+	// The client paused its VAD while waiting for the turn that just died.
+	// Announce that the recogniser is back so the mic reopens and the owner's
+	// next word is captured instead of feeding another inactivity timeout.
+	_ = s.sendJSON(map[string]any{"type": "listening"})
 	return live
 }
 
@@ -611,7 +615,7 @@ func (s *gwSession) runTurn(text, detectedLang string, audio []byte, pendingChec
 
 	// Voice lock: a spoken turn is verified before the brain sees it. A
 	// blocked turn is rolled back here, so no tool, draft or write can run.
-	if block := s.enforceSpeaker(audio, pendingCheck); block != nil {
+	if block := s.enforceSpeaker(audio, pendingCheck, st.Pending != nil); block != nil {
 		outcome = telemetry.Error
 		s.sendSpeakerBlock(turnCtx, block)
 		_ = s.g.Manager.Rollback(turn)

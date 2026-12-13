@@ -127,6 +127,9 @@ export default function VoicePage() {
           break;
         case "listening":
           setPhase((p) => (p === "capturing" ? p : "listening"));
+          // A redial or reconnect announces itself with this event: reopen the
+          // mic, or the owner's next "haan" is never captured.
+          resumeVad();
           break;
         case "speaking":
           setAssistant("speaking");
@@ -190,6 +193,9 @@ export default function VoicePage() {
           setAssistant("idle");
           setReconnectAttempt(null);
           setPhase("listening");
+          // The recogniser dropped; the mic must reopen or the owner's retry
+          // is never captured and every following turn looks ignored.
+          resumeVad();
           if (event.escalate) {
             setTypedOpen(true);
             window.setTimeout(() => typedRef.current?.focus(), 80);

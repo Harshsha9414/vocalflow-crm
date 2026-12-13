@@ -201,8 +201,10 @@ func speakerBlocks() map[string]*speakerBlock {
 
 // enforceSpeaker applies the hybrid policy to one dispatched turn. Nil means
 // the turn may proceed to the brain; a block means it must be refused before
-// Reply runs.
-func (s *gwSession) enforceSpeaker(audio []byte, pending *speakerPending) *speakerBlock {
+// Reply runs. gateOpen marks a confirmation gate the session itself opened on
+// an earlier verified turn: confirming it with a short "haan" rides on that
+// gate instead of demanding a fresh two-second sample.
+func (s *gwSession) enforceSpeaker(audio []byte, pending *speakerPending, gateOpen bool) *speakerBlock {
 	if !s.info.RequireSpeakerVerification || s.info.Dictation || len(audio) == 0 {
 		return nil
 	}
@@ -240,8 +242,9 @@ func (s *gwSession) enforceSpeaker(audio []byte, pending *speakerPending) *speak
 		return nil
 
 	case reason == speakerReasonTooShort:
-		if s.withinSpeakerTrust() {
-			// A short "haan" inside the window opened by a recent success.
+		if s.withinSpeakerTrust() || gateOpen {
+			// A short "haan" inside the trust window, or confirming a gate the
+			// server opened on a verified turn.
 			metrics.SpeakerVerified()
 			s.logSpeaker(reason, check)
 			return nil

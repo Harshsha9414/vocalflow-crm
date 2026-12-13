@@ -482,7 +482,16 @@ export class VoiceSocket {
       });
     }
     const pcm = floatTo16(normalizeUtterance(audio));
-    const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    // Sarvam's endpointer needs trailing silence inside the audio stream to
+    // close a turn. A VAD-cut utterance ends exactly at speech, so a one-word
+    // "हाँ" would sit un-finalized until the socket's 60s inactivity timeout
+    // kills it — and the paused VAD never hears the owner again. Append
+    // ~700ms of zeros so every utterance, however short, can finalize.
+    const tail = new Int16Array(Math.round((700 * 16000) / 1000));
+    const withTail = new Int16Array(pcm.length + tail.length);
+    withTail.set(pcm, 0);
+    withTail.set(tail, pcm.length);
+    const bytes = new Uint8Array(withTail.buffer, withTail.byteOffset, withTail.byteLength);
     const chunk = 3200; // 100ms of 16kHz mono PCM16
     for (let i = 0; i < bytes.length; i += chunk) {
       this.ws.send(bytes.slice(i, Math.min(i + chunk, bytes.length)));
