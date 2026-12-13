@@ -514,6 +514,24 @@ func TestGatewayRecoversFromSTTError(t *testing.T) {
 	}
 }
 
+func TestGatewayTurnMetrics(t *testing.T) {
+	h := newHarness(t, 10*time.Millisecond)
+	h.readUntil("ready", 2*time.Second)
+
+	if err := writeJSON(h.client, map[string]any{"type": "text", "text": "haan kar do"}); err != nil {
+		t.Fatalf("write text: %v", err)
+	}
+	h.readUntil("audio", 3*time.Second)
+
+	metrics := h.readUntil("turn_metrics", 3*time.Second)
+	if seq, _ := metrics["turn_seq"].(float64); seq != 1 {
+		t.Fatalf("turn_metrics turn_seq = %v, want 1", metrics["turn_seq"])
+	}
+	if _, ok := metrics["brain_reply_ms"]; !ok {
+		t.Fatalf("turn_metrics missing brain_reply_ms: %+v", metrics)
+	}
+}
+
 func TestGatewayFinalizeAndCancelFrames(t *testing.T) {
 	h := newHarness(t, 10*time.Millisecond)
 	h.readUntil("ready", 2*time.Second)

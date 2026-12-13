@@ -195,11 +195,13 @@ type gwSession struct {
 	dictation    bool
 
 	// Per-turn telemetry. All fields are guarded by mu.
-	turnStarted  time.Time
-	sttFinalAt   time.Time
-	firstAudioAt time.Time
-	firstAudio   bool
-	bargedSeq    int64
+	turnStarted       time.Time
+	speechStartAt     time.Time
+	sttFirstPartialAt time.Time
+	sttFinalAt        time.Time
+	firstAudioAt      time.Time
+	firstAudio        bool
+	bargedSeq         int64
 }
 
 // Serve runs one authenticated voice session until the socket closes.
@@ -284,6 +286,11 @@ func (s *gwSession) attachLive(live stt.LiveSession) error {
 		if strings.TrimSpace(text) == "" {
 			return
 		}
+		s.mu.Lock()
+		if s.sttFirstPartialAt.IsZero() {
+			s.sttFirstPartialAt = time.Now()
+		}
+		s.mu.Unlock()
 		// The next turn begins after the final-gap collector. Tagging the partial
 		// with current+1 keeps it ahead of the previous turn instead of looking
 		// like a stale frame from turn 0.
@@ -598,7 +605,25 @@ func (s *gwSession) logTurn(seq int64, start, finalAt time.Time, brainMS time.Du
 	if s.firstAudio {
 		firstAudioMS = s.firstAudioAt.Sub(start).Milliseconds()
 	}
+	speechStart := s.speechStartAt
+	firstPartial := s.sttFirstPartialAt
+	firstAudioAt := s.firstAudioAt
+	firstAudio := s.firstAudio
 	s.mu.Unlock()
+
+	firstPartialMS, sttFinalMS, firstAudioFromSpeechMS, totalMS := int64(-1), int64(-1), int64(-1), int64(-1)
+	if !speechStart.IsZero() {
+		if !firstPartial.IsZero() {
+			firstPartialMS = firstPartial.Sub(speechStart).Milliseconds()
+		}
+		if !finalAt.IsZero() {
+			sttFinalMS = finalAt.Sub(speechStart).Milliseconds()
+		}
+		if firstAudio {
+			firstAudioFromSpeechMS = firstAudioAt.Sub(speechStart).Milliseconds()
+		}
+		totalMS = time.Since(speechStart).Milliseconds()
+	}
 
 	decisionRoute, decisionMS, toolsSent := telemetry.RouteSnapshot(ctx)
 	s.g.log().Info("voice.turn",
@@ -614,6 +639,16 @@ func (s *gwSession) logTurn(seq int64, start, finalAt time.Time, brainMS time.Du
 		"prompt_bytes", promptBytes,
 		"prefix_hash", prefixHash,
 	)
+
+	_ = s.sendJSON(map[string]any{
+		"type":                 "turn_metrics",
+		"turn_seq":             seq,
+		"stt_first_partial_ms": firstPartialMS,
+		"stt_final_ms":         sttFinalMS,
+		"brain_reply_ms":       brainMS.Milliseconds(),
+		"tts_first_audio_ms":   firstAudioFromSpeechMS,
+		"total_ms":             totalMS,
+	})
 }
 
 // speak streams one reply, sentence by sentence, reusing the active TTS socket.
@@ -711,6 +746,10 @@ func (s *gwSession) onAudio(chunk tts.Chunk) {
 
 // onSpeechStart is the barge-in trigger.
 func (s *gwSession) onSpeechStart() {
+	s.mu.Lock()
+	s.speechStartAt = time.Now()
+	s.sttFirstPartialAt = time.Time{}
+	s.mu.Unlock()
 	if !s.isSpeaking() {
 		return // a fresh utterance, not an interruption
 	}
@@ -779,6 +818,9 @@ func (s *gwSession) currentSeq() int64 {
 }
 
 func (s *gwSession) sendJSON(v any) error {
+	if s.ctx == nil || s.ws == nil {
+		return nil
+	}
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return err

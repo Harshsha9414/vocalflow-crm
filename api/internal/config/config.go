@@ -26,6 +26,13 @@ type Config struct {
 	TTSProvider string
 	LLMProvider string
 
+	// Conversation features. They default off; Phase 0 ships the measurement
+	// and the flags, Phase 1 ships the behaviour.
+	VoicePTT        bool
+	VoiceAlwaysLive bool
+	WakeWord        bool
+	LLMStreaming    bool
+
 	SarvamAPIKey string
 	SarvamModel  string
 	// SarvamStreaming switches the recogniser from the batch endpoint to the
@@ -71,6 +78,11 @@ func Load() Config {
 
 		TTSProvider: strings.ToLower(env("TTS_PROVIDER", "auto")),
 		LLMProvider: strings.ToLower(env("LLM_PROVIDER", "auto")),
+
+		VoicePTT:        envBool("VOICE_PTT", false),
+		VoiceAlwaysLive: envBool("VOICE_ALWAYS_LIVE", false),
+		WakeWord:        envBool("WAKE_WORD", false),
+		LLMStreaming:    envBool("LLM_STREAMING", false),
 
 		SarvamAPIKey:    env("SARVAM_API_KEY", ""),
 		SarvamModel:     env("SARVAM_MODEL", "saaras:v4"),

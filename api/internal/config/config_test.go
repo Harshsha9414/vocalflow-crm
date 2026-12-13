@@ -14,6 +14,26 @@ func base() Config {
 	}
 }
 
+func TestConversationFlagsDefaultOff(t *testing.T) {
+	t.Setenv("VOICE_PTT", "")
+	t.Setenv("VOICE_ALWAYS_LIVE", "")
+	t.Setenv("WAKE_WORD", "")
+	t.Setenv("LLM_STREAMING", "")
+	c := Load()
+	if c.VoicePTT || c.VoiceAlwaysLive || c.WakeWord || c.LLMStreaming {
+		t.Fatalf("flags should default off: %+v", c)
+	}
+
+	t.Setenv("VOICE_PTT", "true")
+	t.Setenv("VOICE_ALWAYS_LIVE", "true")
+	t.Setenv("WAKE_WORD", "true")
+	t.Setenv("LLM_STREAMING", "true")
+	c = Load()
+	if !c.VoicePTT || !c.VoiceAlwaysLive || !c.WakeWord || !c.LLMStreaming {
+		t.Fatalf("flags should be on: %+v", c)
+	}
+}
+
 func TestStreamingRequiresItsKeys(t *testing.T) {
 	c := Config{}
 	err := c.Validate()
