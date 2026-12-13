@@ -535,6 +535,10 @@ func (s *gwSession) dispatch() {
 		return
 	}
 
+	// What the recogniser actually heard and which language it tagged, at INFO:
+	// an echo-style complaint cannot be diagnosed from outcome counters alone.
+	s.g.log().Info("voice.final", "text", text, "lang", pendingLang)
+
 	// Dispatch is the only consumer of the speaker buffer: everything since
 	// the previous dispatch belongs to this turn, and nothing a client sends
 	// in between (start, text, barge_in) can clear it.
@@ -617,6 +621,11 @@ func (s *gwSession) runTurn(text, detectedLang string, audio []byte, pendingChec
 	brainStart := time.Now()
 	reply, err := s.g.Reply.Reply(telCtx, turn, text, st)
 	brainMS = time.Since(brainStart)
+	if err == nil {
+		// The exact spoken text, so a wrong reply is attributable to a path
+		// (gate prompt, model free text, Go-rendered ack) in the logs.
+		s.g.log().Info("voice.reply", "turn", turn.Seq(), "reply", reply)
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			outcome = telemetry.BargeIn
