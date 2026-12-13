@@ -195,6 +195,14 @@ func (r *Repo) CreateInvoice(
 			return nil, err
 		}
 
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: inv.BusinessID, UserID: inv.CreatedBy,
+			Action: "invoice.create", TargetKind: "invoice", TargetID: inv.ID,
+			AmountPaise: inv.TotalPaise, Summary: inv.Number, TurnID: inv.TurnID, At: now,
+		}); err != nil {
+			return nil, err
+		}
+
 		return nil, nil
 	})
 
@@ -295,6 +303,14 @@ func (r *Repo) VoidInvoice(ctx context.Context, businessID, invoiceID primitive.
 			bson.M{"_id": invoiceID, "business_id": businessID},
 			bson.M{"$set": bson.M{"status": "void", "voided_at": now, "void_reason": reason}},
 		); err != nil {
+			return nil, err
+		}
+
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: businessID, UserID: userID,
+			Action: "invoice.void", TargetKind: "invoice", TargetID: inv.ID,
+			AmountPaise: inv.TotalPaise, Summary: inv.Number, At: now,
+		}); err != nil {
 			return nil, err
 		}
 

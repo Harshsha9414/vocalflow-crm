@@ -150,19 +150,49 @@ func (r *Repo) ItemHasHistory(ctx context.Context, businessID, itemID primitive.
 
 // DeleteItem removes an untouched catalogue entry and its movements. Items
 // with bills or sales are refused with ErrItemHasHistory.
-func (r *Repo) DeleteItem(ctx context.Context, businessID, itemID primitive.ObjectID) error {
+func (r *Repo) DeleteItem(ctx context.Context, businessID, itemID, userID primitive.ObjectID) error {
 	if blocked, err := r.ItemHasHistory(ctx, businessID, itemID); err != nil {
 		return err
 	} else if blocked {
 		return ErrItemHasHistory
 	}
-	res, err := r.db.Collection("items").DeleteOne(ctx, bson.M{"_id": itemID, "business_id": businessID})
+
+	sess, err := r.db.Client().StartSession()
 	if err != nil {
 		return err
 	}
-	if res.DeletedCount == 0 {
-		return ErrNotFound
-	}
-	_, err = r.db.Collection("stock_movements").DeleteMany(ctx, bson.M{"business_id": businessID, "item_id": itemID})
+	defer sess.EndSession(ctx)
+
+	now := time.Now().UTC()
+	_, err = sess.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		filter := bson.M{"_id": itemID, "business_id": businessID}
+		var item models.Item
+		if err := r.db.Collection("items").FindOne(sc, filter).Decode(&item); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+
+		res, err := r.db.Collection("items").DeleteOne(sc, filter)
+		if err != nil {
+			return nil, err
+		}
+		if res.DeletedCount == 0 {
+			return nil, ErrNotFound
+		}
+		if _, err := r.db.Collection("stock_movements").DeleteMany(sc,
+			bson.M{"business_id": businessID, "item_id": itemID}); err != nil {
+			return nil, err
+		}
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: businessID, UserID: userID,
+			Action: "item.delete", TargetKind: "item", TargetID: itemID,
+			Summary: item.Name, At: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
 	return err
 }

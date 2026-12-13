@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -93,16 +94,43 @@ func (r *Repo) CustomerHistory(ctx context.Context, businessID, customerID primi
 
 // DeleteCustomer removes a customer and their plain-text notes. Callers must
 // refuse when CustomerHistory is non-zero; this function is the dumb writer.
-func (r *Repo) DeleteCustomer(ctx context.Context, businessID, customerID primitive.ObjectID) error {
-	filter := bson.M{"_id": customerID, "business_id": businessID, "is_walkin": false}
-	res, err := r.db.Collection("customers").DeleteOne(ctx, filter)
+func (r *Repo) DeleteCustomer(ctx context.Context, businessID, customerID, userID primitive.ObjectID) error {
+	sess, err := r.db.Client().StartSession()
 	if err != nil {
 		return err
 	}
-	if res.DeletedCount == 0 {
-		return ErrNotFound
-	}
-	_, err = r.db.Collection("notes").DeleteMany(ctx,
-		bson.M{"business_id": businessID, "customer_id": customerID})
+	defer sess.EndSession(ctx)
+
+	now := time.Now().UTC()
+	_, err = sess.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		filter := bson.M{"_id": customerID, "business_id": businessID, "is_walkin": false}
+		var customer models.Customer
+		if err := r.db.Collection("customers").FindOne(sc, filter).Decode(&customer); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+
+		res, err := r.db.Collection("customers").DeleteOne(sc, filter)
+		if err != nil {
+			return nil, err
+		}
+		if res.DeletedCount == 0 {
+			return nil, ErrNotFound
+		}
+		if _, err := r.db.Collection("notes").DeleteMany(sc,
+			bson.M{"business_id": businessID, "customer_id": customerID}); err != nil {
+			return nil, err
+		}
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: businessID, UserID: userID,
+			Action: "customer.delete", TargetKind: "customer", TargetID: customerID,
+			Summary: customer.Name, At: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
 	return err
 }

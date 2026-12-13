@@ -310,7 +310,7 @@ func (h *Handlers) deleteCustomer(w http.ResponseWriter, r *http.Request) {
 			"This customer has bills or payments. Void them first — history is never deleted.", nil)
 		return
 	}
-	if err := h.repo.DeleteCustomer(r.Context(), *user.BusinessID, customerID); err != nil {
+	if err := h.repo.DeleteCustomer(r.Context(), *user.BusinessID, customerID, uid); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "Customer not found.", nil)
 			return

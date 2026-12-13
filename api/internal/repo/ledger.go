@@ -141,6 +141,14 @@ func (r *Repo) CreatePayment(
 			return nil, err
 		}
 
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: p.BusinessID, UserID: p.CreatedBy,
+			Action: "payment.create", TargetKind: "payment", TargetID: p.ID,
+			AmountPaise: p.AmountPaise, Summary: p.IdempotencyKey, TurnID: p.TurnID, At: now,
+		}); err != nil {
+			return nil, err
+		}
+
 		return nil, nil
 	})
 	if err != nil {
@@ -229,6 +237,14 @@ func (r *Repo) VoidPayment(ctx context.Context, businessID, paymentID, userID pr
 		); err != nil {
 			return nil, err
 		}
+		if err := r.writeAudit(sc, models.AuditEvent{
+			BusinessID: businessID, UserID: userID,
+			Action: "payment.void", TargetKind: "payment", TargetID: p.ID,
+			AmountPaise: p.AmountPaise, At: now,
+		}); err != nil {
+			return nil, err
+		}
+
 		p.Voided = true
 		p.VoidedAt = now
 		out = &p

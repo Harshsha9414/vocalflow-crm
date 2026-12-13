@@ -53,7 +53,7 @@ func (h *Handlers) deleteItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "BAD_ID", "Item id is not valid.", nil)
 		return
 	}
-	if err := h.repo.DeleteItem(r.Context(), *user.BusinessID, id); err != nil {
+	if err := h.repo.DeleteItem(r.Context(), *user.BusinessID, id, uid); err != nil {
 		switch {
 		case errors.Is(err, repo.ErrItemHasHistory):
 			writeError(w, http.StatusConflict, "ITEM_HAS_HISTORY", "This item has bills or sales. Sold stock is never deleted.", nil)

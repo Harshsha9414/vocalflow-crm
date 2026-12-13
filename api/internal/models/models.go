@@ -209,6 +209,21 @@ type Payment struct {
 	CreatedAt        time.Time           `bson:"created_at" json:"created_at"`
 }
 
+// AuditEvent records one mutation of business data. It is written in the same
+// transaction as the change so a committed write always has an audit row.
+type AuditEvent struct {
+	ID          primitive.ObjectID `bson:"_id,omitempty"`
+	BusinessID  primitive.ObjectID `bson:"business_id"`
+	UserID      primitive.ObjectID `bson:"user_id,omitempty"`
+	Action      string             `bson:"action"`
+	TargetKind  string             `bson:"target_kind,omitempty"`
+	TargetID    primitive.ObjectID `bson:"target_id,omitempty"`
+	AmountPaise int64              `bson:"amount_paise,omitempty"`
+	Summary     string             `bson:"summary,omitempty"`
+	TurnID      string             `bson:"turn_id,omitempty"`
+	At          time.Time          `bson:"at"`
+}
+
 type Note struct {
 	ID         primitive.ObjectID `bson:"_id,omitempty" json:"id"`
 	BusinessID primitive.ObjectID `bson:"business_id" json:"business_id"`

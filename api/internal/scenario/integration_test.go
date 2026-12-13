@@ -248,6 +248,83 @@ func TestInvoiceCommitIdempotency(t *testing.T) {
 	}
 }
 
+// Every money write and every delete must leave exactly one audit event, written
+// in the same transaction as the change.
+func TestAuditWrittenOnMoneyWrites(t *testing.T) {
+	f := newFixture(t)
+	rp := repo.New(f.db)
+	committer := commit.New(rp, commit.Config{})
+	ctx := context.Background()
+
+	cleanCustomerID := primitive.NewObjectID()
+	cleanItemID := primitive.NewObjectID()
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": cleanCustomerID, "business_id": f.bizID, "name": "Clean Customer",
+		"name_normalized": "clean customer", "balance_paise": int64(0), "is_walkin": false,
+	})
+	mustInsert(t, f.db, "items", bson.M{
+		"_id": cleanItemID, "business_id": f.bizID, "name": "clean item",
+		"name_normalized": "clean item", "unit": "piece", "unit_kind": "count",
+		"qty_on_hand": 0.0, "sell_price_paise": int64(0), "gst_rate_bp": 0,
+	})
+
+	committed, err := committer.Commit(ctx, brain.CommitRequest{
+		SessionID: "ses-audit", BusinessID: f.bizID.Hex(), UserID: f.userID.Hex(),
+		IdempotencyKey: "audit-invoice-1", CustomerID: f.custID.Hex(), CustomerName: "Shyam",
+		Lines: []brain.CommitLine{{
+			ItemID: f.itemID.Hex(), ItemName: f.itemName, Qty: 1,
+			Unit: "packet", Mode: "rate", RatePaise: 2000,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("commit invoice: %v", err)
+	}
+	invoiceID, err := primitive.ObjectIDFromHex(committed.InvoiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rp.VoidInvoice(ctx, f.bizID, invoiceID, "test void", f.userID); err != nil {
+		t.Fatalf("void invoice: %v", err)
+	}
+
+	payment, err := rp.CreatePayment(ctx, &models.Payment{
+		ID: primitive.NewObjectID(), BusinessID: f.bizID, CustomerID: f.custID,
+		AmountPaise: 10000, Mode: "cash", IdempotencyKey: "audit-payment-1",
+		CreatedBy: f.userID, ReceivedAt: time.Now().UTC(),
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	if _, err := rp.VoidPayment(ctx, f.bizID, payment.ID, f.userID); err != nil {
+		t.Fatalf("void payment: %v", err)
+	}
+
+	if err := rp.DeleteCustomer(ctx, f.bizID, cleanCustomerID, f.userID); err != nil {
+		t.Fatalf("delete customer: %v", err)
+	}
+	if err := rp.DeleteItem(ctx, f.bizID, cleanItemID, f.userID); err != nil {
+		t.Fatalf("delete item: %v", err)
+	}
+
+	for _, action := range []string{
+		"invoice.create", "invoice.void", "payment.create", "payment.void",
+		"customer.delete", "item.delete",
+	} {
+		if n := count(t, f.db, "audit_log", bson.M{"business_id": f.bizID, "action": action}); n != 1 {
+			t.Fatalf("audit %q count = %d, want 1", action, n)
+		}
+	}
+
+	var audit models.AuditEvent
+	if err := f.db.Collection("audit_log").FindOne(ctx,
+		bson.M{"business_id": f.bizID, "action": "invoice.create"}).Decode(&audit); err != nil {
+		t.Fatal(err)
+	}
+	if audit.UserID != f.userID || audit.TargetID != invoiceID || audit.AmountPaise != 2000 || audit.At.IsZero() {
+		t.Fatalf("invoice audit fields = %+v", audit)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)

@@ -429,6 +429,10 @@ func (c *Committer) DeleteCustomer(ctx context.Context, req brain.DeleteRequest)
 	if err != nil {
 		return fmt.Errorf("commit: customer id: %w", err)
 	}
+	userID, err := primitive.ObjectIDFromHex(req.UserID)
+	if err != nil {
+		return fmt.Errorf("commit: user id: %w", err)
+	}
 
 	invoices, payments, ledger, err := c.repo.CustomerHistory(ctx, businessID, customerID)
 	if err != nil {
@@ -437,7 +441,7 @@ func (c *Committer) DeleteCustomer(ctx context.Context, req brain.DeleteRequest)
 	if invoices+payments+ledger > 0 {
 		return brain.ErrCustomerHasHistory
 	}
-	return c.repo.DeleteCustomer(ctx, businessID, customerID)
+	return c.repo.DeleteCustomer(ctx, businessID, customerID, userID)
 }
 
 // DeleteItem delegates to the repository, which refuses an item with bills or
@@ -451,7 +455,11 @@ func (c *Committer) DeleteItem(ctx context.Context, req brain.DeleteRequest) err
 	if err != nil {
 		return fmt.Errorf("commit: item id: %w", err)
 	}
-	if err := c.repo.DeleteItem(ctx, businessID, itemID); err != nil {
+	userID, err := primitive.ObjectIDFromHex(req.UserID)
+	if err != nil {
+		return fmt.Errorf("commit: user id: %w", err)
+	}
+	if err := c.repo.DeleteItem(ctx, businessID, itemID, userID); err != nil {
 		if errors.Is(err, repo.ErrItemHasHistory) {
 			return brain.ErrItemHasHistory
 		}
