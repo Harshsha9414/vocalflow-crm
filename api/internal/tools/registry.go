@@ -574,10 +574,19 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				return fmt.Errorf("there is nothing to confirm yet")
 			}
 			// Go opens the gate. The model asked; the state machine decides.
+			// Punctuation does not survive TTS, so the prompt must end with an
+			// explicit instruction instead of relying on question intonation.
+			prompt := strings.TrimSpace(a.Prompt)
+			if prompt == "" {
+				prompt = "बिल पक्का करना है?"
+			}
+			if !strings.Contains(prompt, "बोलिए") {
+				prompt += " हाँ या ना बोलिए।"
+			}
 			st.Pending = &voice.Pending{
 				Kind:       "bill.commit",
 				ProposalID: proposalID(turn, "prop"),
-				Prompt:     strings.TrimSpace(a.Prompt),
+				Prompt:     prompt,
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -661,7 +670,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "bill.pay.commit",
 				ProposalID: st.Draft.PaymentKey,
-				Prompt:     fmt.Sprintf("%s का बिल और %d रुपये जमा करें?", name, a.AmountPaise/100),
+				Prompt:     fmt.Sprintf("%s का बिल बनाकर %d रुपये जमा करना है? हाँ या ना बोलिए।", name, a.AmountPaise/100),
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -730,7 +739,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:       "payment.commit",
 				ProposalID: draft.PaymentKey,
 				TargetID:   draft.PaymentKey,
-				Prompt:     fmt.Sprintf("%s से %d रुपये जमा करें?", cust.Name, amount/100),
+				Prompt:     fmt.Sprintf("%s से %d रुपये जमा करना है? हाँ या ना बोलिए।", cust.Name, amount/100),
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -784,7 +793,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "memory.save", ProposalID: proposalID(turn, "mem"),
-				Prompt:    fmt.Sprintf("याद रख लूँ: %q?", fact),
+				Prompt:    fmt.Sprintf("याद रख लूँ: %q? हाँ या ना बोलिए।", fact),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -917,7 +926,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "customer.commit", ProposalID: proposalID(turn, "cust"),
-				Prompt:    fmt.Sprintf("%s को ग्राहक के रूप में जोड़ें?", name),
+				Prompt:    fmt.Sprintf("%s को नया ग्राहक जोड़ना है? हाँ या ना बोलिए।", name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -991,7 +1000,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "customer.update",
 				ProposalID: proposalID(turn, "cust-upd"),
-				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
+				Prompt:     strings.Join(parts, " · ") + " अपडेट करना है? हाँ या ना बोलिए।",
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -1063,7 +1072,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "item.update",
 				ProposalID: proposalID(turn, "item-upd"),
-				Prompt:     strings.Join(parts, " · ") + " — अपडेट करें?",
+				Prompt:     strings.Join(parts, " · ") + " अपडेट करना है? हाँ या ना बोलिए।",
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -1105,7 +1114,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				}
 				st.Pending = &voice.Pending{
 					Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
-					Prompt:    fmt.Sprintf("%s में %.0f %s जोड़ें?", item.Name, a.Qty, unit),
+					Prompt:    fmt.Sprintf("%s में %.0f %s जोड़ना है? हाँ या ना बोलिए।", item.Name, a.Qty, unit),
 					OpenedSeq: turn.Seq(),
 				}
 				return nil
@@ -1131,7 +1140,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
-				Prompt:    fmt.Sprintf("%s को नया आइटम बनाकर %.0f %s जोड़ें?", name, a.Qty, unit),
+				Prompt:    fmt.Sprintf("%s को नया आइटम बनाकर %.0f %s जोड़ना है? हाँ या ना बोलिए।", name, a.Qty, unit),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1155,7 +1164,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind: "customer.delete", ProposalID: proposalID(turn, "del-cust"),
 				TargetID: cust.ID, Destructive: true,
-				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का?", cust.Name),
+				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का? हाँ या ना बोलिए।", cust.Name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1179,7 +1188,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind: "item.delete", ProposalID: proposalID(turn, "del-item"),
 				TargetID: item.ID, Destructive: true,
-				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का?", item.Name),
+				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का? हाँ या ना बोलिए।", item.Name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1196,14 +1205,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			p = voice.Pending{
 				Kind: "invoice.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
-				Prompt:      fmt.Sprintf("%s का बिल %s undo करना है। पक्का?", c.LastCustomerName, c.LastNumber),
+				Prompt:      fmt.Sprintf("%s का बिल %s undo करना है? पक्का? हाँ या ना बोलिए।", c.LastCustomerName, c.LastNumber),
 				Destructive: true, OpenedSeq: turn.Seq(),
 			}
 		case "payment":
 			p = voice.Pending{
 				Kind: "payment.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
-				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है। पक्का?", c.LastCustomerName, c.LastAmountPaise/100),
+				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है? पक्का? हाँ या ना बोलिए।", c.LastCustomerName, c.LastAmountPaise/100),
 				Destructive: true, OpenedSeq: turn.Seq(),
 			}
 		default:
@@ -1247,7 +1256,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:        "payment.void",
 				ProposalID:  proposalID(turn, "void-pay"),
 				TargetID:    pay.ID,
-				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है। पक्का?", cust.Name, pay.AmountPaise/100),
+				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है? पक्का? हाँ या ना बोलिए।", cust.Name, pay.AmountPaise/100),
 				Destructive: true,
 				OpenedSeq:   turn.Seq(),
 			}
@@ -1280,7 +1289,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:        "invoice.void",
 				ProposalID:  proposalID(turn, "void"),
 				TargetID:    inv.ID,
-				Prompt:      fmt.Sprintf("%s का बिल %s, void करना है। पक्का?", inv.CustomerName, inv.Number),
+				Prompt:      fmt.Sprintf("%s का बिल %s void करना है? पक्का? हाँ या ना बोलिए।", inv.CustomerName, inv.Number),
 				Destructive: true,
 				OpenedSeq:   turn.Seq(),
 			}

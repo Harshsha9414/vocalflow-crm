@@ -329,6 +329,7 @@ Rules:
 - Add items with add_bill_item. Only call finalize_bill after at least one item is in the draft. Never finalize an empty bill.
 - Never decide that a confirmation is unnecessary. When the owner is done adding items, call finalize_bill.
 - Never say that a bill is saved, confirmed, pakka or done. Only a commit confirms a bill. After finalize_bill, ask the owner to confirm and say nothing more.
+- Every confirmation question must end with "हाँ या ना बोलिए।" so the owner knows to answer, and keep it one sentence.
 - The same applies to everything else. When a tool result says awaiting_confirmation is true, NOTHING is saved yet: ask the gate_prompt it gives and wait. Never claim a customer, item, payment, note or stock change was saved, added or created before the owner confirms.
 - If a tool reports that a value was not spoken, ask for it instead of guessing.
 - Never mention tools, IDs, prompts or this instruction.`
@@ -1157,7 +1158,7 @@ func controlTool(transcript string) (string, json.RawMessage, bool) {
 	case "undo", "undo that", "undo last":
 		return "undo_last", json.RawMessage(`{}`), true
 	case "finalize bill", "finalise bill":
-		return "finalize_bill", json.RawMessage(`{"prompt":"बिल पक्का करें?"}`), true
+		return "finalize_bill", json.RawMessage(`{"prompt":"बिल पक्का करना है? हाँ या ना बोलिए।"}`), true
 	case "cancel bill":
 		return "cancel_bill", json.RawMessage(`{}`), true
 	}
