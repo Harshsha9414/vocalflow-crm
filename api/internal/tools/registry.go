@@ -1324,13 +1324,25 @@ func (r *Registry) mutate(turn *voice.Turn, transcript string, fn func(*voice.St
 	if err != nil {
 		return "", err
 	}
-	return jsonString(map[string]any{
-		"ok":          true,
+	payload := map[string]any{
 		"draft":       st.Draft.Summary(),
 		"lines":       st.Draft.LinesSummary(),
-		"gate":        st.Pending != nil,
 		"total_ready": len(st.Draft.Lines) > 0,
-	}), nil
+	}
+	if st.Pending != nil {
+		// A confirmation gate is open: the write has NOT happened. A bare
+		// "ok": true is what made the model narrate "customer created" while
+		// the gate sat unconfirmed and nothing reached the database.
+		payload["gate"] = true
+		payload["drafted"] = true
+		payload["awaiting_confirmation"] = true
+		payload["gate_prompt"] = st.Pending.Prompt
+		payload["saved"] = false
+	} else {
+		payload["ok"] = true
+		payload["gate"] = false
+	}
+	return jsonString(payload), nil
 }
 
 // proposalID and paymentKey include the session id and the turn seq. The seq

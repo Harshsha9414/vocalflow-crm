@@ -382,6 +382,48 @@ func TestModifyGoesToTheModel(t *testing.T) {
 	}
 }
 
+// Regression for the create-customer bug: create_customer_draft opens the gate
+// mid-turn, the model then narrates "customer created" without any
+// confirmation, and nothing reaches the database. The reply must be the gate
+// prompt, and a later "haan" must commit for real.
+func TestDraftGateOpenedMidTurnSpeaksThePrompt(t *testing.T) {
+	h := newHarness(t)
+	h.chat.responses = []ChatResponse{
+		{ToolCalls: []ToolCall{
+			{ID: "1", Name: "create_customer_draft", Arguments: `{"name":"Munna"}`},
+		}},
+		{Content: "Munna customer ban gaya hai."},
+	}
+
+	st, _ := h.manager.Resume(context.Background(), "ses-1")
+	reply, err := h.brain.Reply(context.Background(), h.turn, "munna naam ka naya customer jodo, mobile nahi", st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := h.manager.Resume(context.Background(), "ses-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live.Pending == nil {
+		t.Fatal("the customer.commit gate must still be open: nothing was confirmed")
+	}
+	if reply != live.Pending.Prompt {
+		t.Fatalf("reply = %q, want the gate prompt %q", reply, live.Pending.Prompt)
+	}
+	if h.committer.calls != 0 {
+		t.Fatal("an unconfirmed gate must not commit")
+	}
+
+	// The next turn's confirm actually writes the customer.
+	h.gate.outcome = Accept
+	if _, err := h.brain.Reply(context.Background(), h.turn, "haan", live); err != nil {
+		t.Fatal(err)
+	}
+	if h.committer.calls != 1 || h.committer.lastCustomer.Name != "Munna" {
+		t.Fatalf("confirm did not commit the customer: calls=%d last=%+v", h.committer.calls, h.committer.lastCustomer)
+	}
+}
+
 // Three items in one breath become three lines in one draft.
 func TestMultiItemSingleTurn(t *testing.T) {
 	h := newHarness(t)

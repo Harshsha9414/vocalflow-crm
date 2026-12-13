@@ -329,6 +329,7 @@ Rules:
 - Add items with add_bill_item. Only call finalize_bill after at least one item is in the draft. Never finalize an empty bill.
 - Never decide that a confirmation is unnecessary. When the owner is done adding items, call finalize_bill.
 - Never say that a bill is saved, confirmed, pakka or done. Only a commit confirms a bill. After finalize_bill, ask the owner to confirm and say nothing more.
+- The same applies to everything else. When a tool result says awaiting_confirmation is true, NOTHING is saved yet: ask the gate_prompt it gives and wait. Never claim a customer, item, payment, note or stock change was saved, added or created before the owner confirms.
 - If a tool reports that a value was not spoken, ask for it instead of guessing.
 - Never mention tools, IDs, prompts or this instruction.`
 
@@ -956,7 +957,7 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 	if system == "" {
 		system = defaultSystem
 	}
-	system += "\n\nOpen draft: " + draftBrief(st)
+	system += "\n\nOpen draft: " + draftBriefLive(st)
 
 	// Tier 3 then Tier 2, rendered into an explicit context-only block. The static
 	// prompt above stays untouched, so the cacheable prefix does not change.
@@ -989,6 +990,10 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 	}
 	telemetry.SetToolsSent(ctx, len(specs))
 	wrote := false
+	// Whether a confirmation gate predates this turn. A gate opened by a tool
+	// call during this loop means the write has NOT happened, so model free text
+	// must never be spoken over it.
+	gateOpenAtStart := st.Pending != nil
 	for step := 0; step < b.steps(); step++ {
 		telemetry.RecordPrompt(ctx, system, messages, specs)
 		resp, err := b.Chat.Complete(ctx, ChatRequest{
@@ -1002,6 +1007,16 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 
 		if len(resp.ToolCalls) == 0 {
 			text := strings.TrimSpace(resp.Content)
+			// A gate opened by a tool call in THIS turn means the write has not
+			// happened. The model must not narrate success over an unconfirmed
+			// gate (this is how "customer created" was spoken while nothing was
+			// saved): re-ask the gate prompt instead of model free text.
+			if !gateOpenAtStart && b.Manager != nil {
+				if live, err := b.Manager.Resume(ctx, turn.SessionID()); err == nil && live.Pending != nil {
+					telemetry.SetOutcome(ctx, telemetry.Clarify)
+					return live.Pending.Prompt, nil
+				}
+			}
 			// A note was prepared during the loop and needs no gate: commit it now,
 			// through the committer, so the tool layer still never touches the DB.
 			committed, noteErr := b.commitNote(ctx, turn, st)
@@ -1034,7 +1049,7 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 		// The draft changed; refresh the brief the model sees next step.
 		if cur, err := b.Manager.Resume(ctx, turn.SessionID()); err == nil {
 			st = cur
-			system = strings.Split(system, "\n\nOpen draft: ")[0] + "\n\nOpen draft: " + draftBrief(st)
+			system = strings.Split(system, "\n\nOpen draft: ")[0] + "\n\nOpen draft: " + draftBriefLive(st)
 		}
 	}
 
@@ -1153,6 +1168,16 @@ func draftBrief(st voice.State) string {
 	brief := st.Draft.Summary()
 	if lines := st.Draft.LinesSummary(); lines != "" {
 		brief += " · " + lines
+	}
+	return brief
+}
+
+// draftBriefLive adds the open-gate truth to the brief the model sees: an
+// unconfirmed gate means nothing is saved yet.
+func draftBriefLive(st voice.State) string {
+	brief := draftBrief(st)
+	if st.Pending != nil {
+		brief += " · AWAITING CONFIRMATION — nothing is saved until the owner confirms: " + st.Pending.Prompt
 	}
 	return brief
 }
