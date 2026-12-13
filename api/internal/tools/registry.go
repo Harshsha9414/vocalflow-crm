@@ -179,18 +179,56 @@ func latinName(kind, name string) error {
 	return nil
 }
 
+// answeringJustAsked reports whether the owner's current utterance answers a
+// candidate question the assistant itself asked last turn: the most recent
+// assistant reply already named every candidate. A repeated exact name is then
+// a choice, not a fresh ambiguity.
+func (r *Registry) answeringJustAsked(ctx context.Context, turn *voice.Turn, cands []Customer) bool {
+	if r.Manager == nil || turn == nil || len(cands) < 2 {
+		return false
+	}
+	st, err := r.Manager.Resume(ctx, turn.SessionID())
+	if err != nil {
+		return false
+	}
+	for i := len(st.Recent) - 1; i >= 0; i-- {
+		rec := st.Recent[i]
+		if rec.Role != "assistant" || strings.TrimSpace(rec.Text) == "" {
+			continue
+		}
+		lower := strings.ToLower(rec.Text)
+		for _, c := range cands {
+			if !strings.Contains(lower, strings.ToLower(c.Name)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // resolveCustomer returns an exact customer, or asks the entity gate to choose
 // when the resolver produced 2–5 plausible names. An exact name that is also
 // the prefix of another customer ("aman" with "aman sharma" also present) is
-// never silently resolved: the owner must be asked which one they meant.
-func (r *Registry) resolveCustomer(ctx context.Context, businessID, name, utterance string) (Customer, []Customer, error) {
+// never silently resolved — unless the owner is answering the very question
+// the assistant asked last turn, in which case the repeated name is their
+// choice.
+func (r *Registry) resolveCustomer(ctx context.Context, turn *voice.Turn, name, utterance string) (Customer, []Customer, error) {
+	businessID := ""
+	if turn != nil {
+		businessID = turn.BusinessID()
+	}
 	exact, candidates, err := r.CRM.FindCustomer(ctx, businessID, name)
 	if err != nil || exact.ID != "" || len(candidates) < 2 || r.Entity == nil {
 		return exact, candidates, err
 	}
 	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, c := range candidates {
+	for i, c := range candidates {
 		if strings.EqualFold(strings.TrimSpace(c.Name), lower) {
+			if r.answeringJustAsked(ctx, turn, candidates) {
+				// The owner is answering the question we just asked.
+				return candidates[i], nil, nil
+			}
 			return exact, candidates, nil
 		}
 	}
@@ -235,7 +273,7 @@ func candidateNames(in []Customer) []string {
 // question the model must ask the owner — never "not found", which sends the
 // model asking for a name the owner already gave.
 func ambiguousCustomerError(name string, cands []Customer) error {
-	return fmt.Errorf("customer %q is ambiguous. Ask the owner: %s?", name, strings.Join(candidateNames(cands), " or "))
+	return fmt.Errorf("customer %q is ambiguous. Ask the owner which one they meant: %s? This is a choice question — do not add a yes/no tail.", name, strings.Join(candidateNames(cands), " or "))
 }
 
 func itemNames(in []Item) []string {
@@ -484,12 +522,9 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		// Resolve before mutating: the mutation holds the turn lock, and
-		// turn.BusinessID() takes the same lock. Nesting it deadlocks.
-		businessID := turn.BusinessID()
 		var customer Customer
 		if a.Customer != "" && !a.Walkin {
-			c, cands, err := r.resolveCustomer(ctx, businessID, a.Customer, transcript)
+			c, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 			if err != nil {
 				return "", err
 			}
@@ -515,7 +550,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		c, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		c, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -648,11 +683,9 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if a.AmountPaise <= 0 {
 			return "", fmt.Errorf("how much was received?")
 		}
-		businessID := turn.BusinessID()
-
 		var cust Customer
 		if a.Customer != "" && !a.Walkin {
-			c, cands, err := r.resolveCustomer(ctx, businessID, a.Customer, transcript)
+			c, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 			if err != nil {
 				return "", err
 			}
@@ -670,7 +703,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 
 		lines := make([]voice.DraftLine, 0, len(a.Items))
 		for _, it := range a.Items {
-			item, cands, err := r.resolveItem(ctx, businessID, it.Item, transcript)
+			item, cands, err := r.resolveItem(ctx, turn.BusinessID(), it.Item, transcript)
 			if err != nil {
 				return "", err
 			}
@@ -731,7 +764,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -854,7 +887,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -947,7 +980,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if body == "" {
 			return "", fmt.Errorf("the note is empty")
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -1008,7 +1041,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -1223,7 +1256,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
@@ -1307,7 +1340,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "", err
 		}
-		cust, cands, err := r.resolveCustomer(ctx, turn.BusinessID(), a.Customer, transcript)
+		cust, cands, err := r.resolveCustomer(ctx, turn, a.Customer, transcript)
 		if err != nil {
 			return "", err
 		}
