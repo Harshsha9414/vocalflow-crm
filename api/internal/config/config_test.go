@@ -54,6 +54,51 @@ func TestStreamingPassesWithKeys(t *testing.T) {
 	}
 }
 
+func TestVoiceAuthDefaults(t *testing.T) {
+	for _, key := range []string{"VOICE_AUTH_URL", "VOICE_AUTH_API_KEY", "VOICE_AUTH_THRESHOLD", "VOICE_AUTH_TIMEOUT_MS", "VOICE_AUTH_TRUST_SECONDS"} {
+		t.Setenv(key, "")
+	}
+	c := Load()
+	if c.VoiceAuthURL != "http://localhost:8000" {
+		t.Fatalf("VoiceAuthURL = %q", c.VoiceAuthURL)
+	}
+	if c.VoiceAuthAPIKey != "" || c.VoiceAuthThreshold != 0 || c.VoiceAuthThresholdInvalid {
+		t.Fatalf("voice auth should default unset: %+v", c)
+	}
+	if c.VoiceAuthTimeoutMS != 6000 || c.VoiceAuthTrustSeconds != 300 {
+		t.Fatalf("timeouts = %dms/%ds, want 6000ms/300s", c.VoiceAuthTimeoutMS, c.VoiceAuthTrustSeconds)
+	}
+	if c.Validate() == nil {
+		// Validate still only requires the speech keys; voice auth is optional.
+		t.Fatal("expected missing speech keys to fail validation")
+	}
+}
+
+func TestVoiceAuthThresholdParsing(t *testing.T) {
+	t.Setenv("VOICE_AUTH_THRESHOLD", "0.61")
+	c := Load()
+	if c.VoiceAuthThreshold != 0.61 || c.VoiceAuthThresholdInvalid {
+		t.Fatalf("threshold = %v invalid=%v", c.VoiceAuthThreshold, c.VoiceAuthThresholdInvalid)
+	}
+
+	for _, bad := range []string{"loud", "0", "-0.5", "1.5"} {
+		t.Setenv("VOICE_AUTH_THRESHOLD", bad)
+		c = Load()
+		if c.VoiceAuthThreshold != 0 || !c.VoiceAuthThresholdInvalid {
+			t.Fatalf("threshold %q: got %v invalid=%v, want 0/invalid", bad, c.VoiceAuthThreshold, c.VoiceAuthThresholdInvalid)
+		}
+		found := false
+		for _, w := range c.Warnings() {
+			if strings.Contains(w, "VOICE_AUTH_THRESHOLD") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("threshold %q produced no warning: %v", bad, c.Warnings())
+		}
+	}
+}
+
 func TestStreamingWarnsOnUnavailableModel(t *testing.T) {
 	c := base()
 	c.LLMModel = "llama-3.3-70b-versatile"

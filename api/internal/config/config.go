@@ -57,10 +57,21 @@ type Config struct {
 	DecisionAPIKey string
 	DecisionAPIURL string
 	DecisionModel  string
+
+	// Speaker verification (voice lock). Optional: with no API key the feature
+	// is disabled entirely and voice turns behave as before.
+	VoiceAuthURL              string
+	VoiceAuthAPIKey           string
+	VoiceAuthThreshold        float64 // 0 means "let the service use its default"
+	VoiceAuthThresholdInvalid bool
+	VoiceAuthTimeoutMS        int
+	VoiceAuthTrustSeconds     int
 }
 
 func Load() Config {
 	production := env("APP_ENV", "development") == "production"
+
+	threshold, thresholdInvalid := envThreshold("VOICE_AUTH_THRESHOLD")
 
 	return Config{
 		Addr:    env("ADDR", ":8080"),
@@ -100,6 +111,13 @@ func Load() Config {
 		DecisionAPIKey: env("DECISION_API_KEY", ""),
 		DecisionAPIURL: env("DECISION_API_URL", ""),
 		DecisionModel:  env("DECISION_MODEL", "gemini-decision-1"),
+
+		VoiceAuthURL:              strings.TrimRight(env("VOICE_AUTH_URL", "http://localhost:8000"), "/"),
+		VoiceAuthAPIKey:           env("VOICE_AUTH_API_KEY", ""),
+		VoiceAuthThreshold:        threshold,
+		VoiceAuthThresholdInvalid: thresholdInvalid,
+		VoiceAuthTimeoutMS:        envInt("VOICE_AUTH_TIMEOUT_MS", 6000),
+		VoiceAuthTrustSeconds:     envInt("VOICE_AUTH_TRUST_SECONDS", 300),
 	}
 }
 
@@ -143,6 +161,21 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// envThreshold parses the optional cosine-similarity threshold. Empty means
+// "unset" (the service default applies). A value outside (0, 1] is reported
+// invalid so startup can warn and the service default is used instead.
+func envThreshold(key string) (float64, bool) {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil || f <= 0 || f > 1 {
+		return 0, true
+	}
+	return f, false
 }
 
 func envBool(key string, fallback bool) bool {
@@ -197,6 +230,9 @@ func (c Config) Warnings() []string {
 	}
 	if !c.VoiceEchoGate && strings.TrimSpace(c.SarvamAPIKey) == "" {
 		out = append(out, "VOICE_ECHO_GATE=false relies on server VAD, which needs the streaming recogniser")
+	}
+	if c.VoiceAuthThresholdInvalid {
+		out = append(out, "VOICE_AUTH_THRESHOLD is not a number between 0 and 1; ignoring it and using the verification service default")
 	}
 	return out
 }

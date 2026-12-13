@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -50,6 +51,10 @@ type Handlers struct {
 	gateway       *voice.Gateway
 	decisions     *ai.Decisions
 	onboardingSvc *onboarding.Service
+	voiceAuth     voiceAuthClient
+
+	voiceRateMu   sync.Mutex
+	voiceAttempts map[string][]time.Time
 }
 
 // Option customises the handler set without changing the long-standing New
@@ -65,6 +70,12 @@ func WithGateway(g *voice.Gateway) Option {
 // WithDecisions supplies the batched Decisions client used by document intake.
 func WithDecisions(d *ai.Decisions) Option {
 	return func(h *Handlers) { h.decisions = d }
+}
+
+// WithVoiceAuth supplies the speaker-verification client behind the voice
+// lock settings endpoints. Absent means the control reports unavailable.
+func WithVoiceAuth(c voiceAuthClient) Option {
+	return func(h *Handlers) { h.voiceAuth = c }
 }
 
 func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Modes, transcriber stt.Transcriber, llm *ai.LLM, log *slog.Logger, opts ...Option) http.Handler {
@@ -100,6 +111,8 @@ func New(cfg config.Config, db *mongo.Database, rdb *redis.Client, modes ai.Mode
 
 	mux.Handle("GET /v1/me", h.requireAuth(http.HandlerFunc(h.me)))
 	mux.Handle("PATCH /v1/me/business", h.requireAuth(http.HandlerFunc(h.saveBusiness)))
+	mux.Handle("POST /v1/me/voice/enroll", h.requireAuth(http.HandlerFunc(h.enrollVoice)))
+	mux.Handle("DELETE /v1/me/voice", h.requireAuth(http.HandlerFunc(h.disableVoice)))
 	mux.Handle("POST /v1/onboarding/interpret", h.requireAuth(http.HandlerFunc(h.interpretOnboarding)))
 	mux.Handle("POST /v1/onboarding/skip", h.requireAuth(http.HandlerFunc(h.skipOnboarding)))
 

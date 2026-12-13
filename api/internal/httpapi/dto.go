@@ -1,14 +1,18 @@
 package httpapi
 
 import (
+	"time"
+
 	"vocalflow/api/internal/models"
 	"vocalflow/api/internal/onboarding"
 )
 
 type userDTO struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
+	ID                       string     `json:"id"`
+	Email                    string     `json:"email"`
+	Name                     string     `json:"name"`
+	VoiceVerificationEnabled bool       `json:"voice_verification_enabled"`
+	VoiceEnrolledAt          *time.Time `json:"voice_enrolled_at,omitempty"`
 }
 
 type businessDTO struct {
@@ -41,7 +45,13 @@ type meDTO struct {
 }
 
 func toUserDTO(u *models.User) userDTO {
-	return userDTO{ID: u.ID.Hex(), Email: u.Email, Name: u.Name}
+	return userDTO{
+		ID:                       u.ID.Hex(),
+		Email:                    u.Email,
+		Name:                     u.Name,
+		VoiceVerificationEnabled: u.VoiceVerificationEnabled,
+		VoiceEnrolledAt:          u.VoiceEnrolledAt,
+	}
 }
 
 func toBusinessDTO(b *models.Business) *businessDTO {

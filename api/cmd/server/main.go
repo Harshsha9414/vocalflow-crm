@@ -26,6 +26,7 @@ import (
 	"vocalflow/api/internal/tools"
 	"vocalflow/api/internal/tts"
 	"vocalflow/api/internal/voice"
+	"vocalflow/api/internal/voiceauth"
 )
 
 // sarvamModelName keeps the reported model aligned with the requested one.
@@ -108,6 +109,19 @@ func main() {
 
 	logger.Info("startup complete", "ms", time.Since(startedAt).Milliseconds())
 
+	// Speaker verification is optional and off without a shared key. The
+	// gateway adapter maps wire outcomes onto the voice package's checks.
+	var voiceClient *voiceauth.Client
+	var speakerVerifier voice.SpeakerVerifier
+	if strings.TrimSpace(cfg.VoiceAuthAPIKey) != "" {
+		voiceClient = voiceauth.New(cfg.VoiceAuthURL, cfg.VoiceAuthAPIKey, cfg.VoiceAuthThreshold,
+			time.Duration(cfg.VoiceAuthTimeoutMS)*time.Millisecond)
+		speakerVerifier = voiceAuthAdapter{client: voiceClient}
+		go checkVoiceAuthHealth(voiceClient, cfg.VoiceAuthURL, logger)
+	} else {
+		logger.Info("voiceauth: disabled")
+	}
+
 	var opts []httpapi.Option
 	{ // the streaming gateway is the only voice path
 		if live, ok := transcriber.(stt.LiveTranscriber); ok {
@@ -155,6 +169,8 @@ func main() {
 				EchoGate:         &echoGate,
 				SessionSummaries: memStore,
 				Metrics:          voice.NewMetrics(),
+				Verifier:         speakerVerifier,
+				TrustWindow:      time.Duration(cfg.VoiceAuthTrustSeconds) * time.Second,
 			}))
 			logger.Info("voice: conversational gateway enabled", "echo_gate", echoGate)
 		} else {
@@ -163,6 +179,9 @@ func main() {
 	}
 
 	opts = append(opts, httpapi.WithDecisions(ai.NewDecisionsFromEnv()))
+	if voiceClient != nil {
+		opts = append(opts, httpapi.WithVoiceAuth(voiceClient))
+	}
 	handler := httpapi.New(cfg, db, rdb, modes, transcriber, llm, logger, opts...)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -212,6 +231,58 @@ func buildSTT(cfg config.Config, log *slog.Logger) (stt.Transcriber, ai.Provider
 		Mode:      cfg.SarvamLiveMode,
 		SilenceMS: cfg.SarvamSilenceMS,
 	}), info
+}
+
+// voiceAuthAdapter maps the verification service's wire outcomes onto the
+// gateway's SpeakerCheck reasons. Typed failures ride in Reason (so the
+// trust-window policy can see them); transport failures ride in err.
+type voiceAuthAdapter struct {
+	client *voiceauth.Client
+}
+
+func (a voiceAuthAdapter) Verify(ctx context.Context, userID string, pcm []byte) (voice.SpeakerCheck, error) {
+	res, err := a.client.Verify(ctx, userID, pcm)
+	if err != nil {
+		switch {
+		case errors.Is(err, voiceauth.ErrTooShort):
+			return voice.SpeakerCheck{Reason: "too_short"}, nil
+		case errors.Is(err, voiceauth.ErrNotEnrolled):
+			return voice.SpeakerCheck{Reason: "not_enrolled"}, nil
+		case errors.Is(err, voiceauth.ErrInvalidAudio):
+			return voice.SpeakerCheck{Reason: "invalid_audio"}, nil
+		default:
+			return voice.SpeakerCheck{Reason: "unavailable"}, err
+		}
+	}
+	check := voice.SpeakerCheck{
+		Allowed:   res.Verified && res.ActionAllowed,
+		Score:     res.SimilarityScore,
+		Threshold: res.ThresholdUsed,
+	}
+	if check.Allowed {
+		check.Reason = "ok"
+	} else {
+		check.Reason = "mismatch"
+	}
+	return check, nil
+}
+
+// checkVoiceAuthHealth logs the startup reachability of the verification
+// service without ever blocking or failing readiness.
+func checkVoiceAuthHealth(client *voiceauth.Client, baseURL string, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	health, err := client.Health(ctx)
+	if err != nil {
+		logger.Warn("voiceauth: unreachable",
+			"err", err,
+			"url", baseURL,
+			"hint", "If the API runs in Docker, set VOICE_AUTH_URL=http://host.docker.internal:8000")
+		return
+	}
+	logger.Info("voiceauth: verification service ready",
+		"model_loaded", health.ModelLoaded,
+		"enrolled_users", health.EnrolledUsers)
 }
 
 // healthcheck is a tiny subcommand used by the container healthcheck. It avoids

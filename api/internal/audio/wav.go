@@ -78,14 +78,14 @@ func Duration(pcm []int16, sampleRate int) time.Duration {
 	return time.Duration(float64(len(pcm)) / float64(sampleRate) * float64(time.Second))
 }
 
-// WritePCM16WAV writes mono 16-bit PCM as a WAV file. The harness uses it so the
-// synthesized reply can be listened to, which is the only honest way to judge a
-// voice.
-func WritePCM16WAV(path string, pcm []int16, sampleRate int) error {
+// EncodePCM16WAV wraps raw little-endian PCM16 bytes in a RIFF/WAVE header
+// (mono). Speaker verification forwards the gateway's raw PCM this way; an odd
+// trailing byte is dropped rather than emitted as a half sample.
+func EncodePCM16WAV(pcm []byte, sampleRate int) []byte {
 	if sampleRate <= 0 {
 		sampleRate = 16000
 	}
-	dataSize := len(pcm) * 2
+	dataSize := len(pcm) &^ 1
 	buf := make([]byte, 44+dataSize)
 
 	copy(buf[0:4], "RIFF")
@@ -101,8 +101,17 @@ func WritePCM16WAV(path string, pcm []int16, sampleRate int) error {
 	binary.LittleEndian.PutUint16(buf[34:], 16)
 	copy(buf[36:40], "data")
 	binary.LittleEndian.PutUint32(buf[40:], uint32(dataSize))
+	copy(buf[44:], pcm[:dataSize])
+	return buf
+}
+
+// WritePCM16WAV writes mono 16-bit PCM as a WAV file. The harness uses it so the
+// synthesized reply can be listened to, which is the only honest way to judge a
+// voice.
+func WritePCM16WAV(path string, pcm []int16, sampleRate int) error {
+	raw := make([]byte, len(pcm)*2)
 	for i, s := range pcm {
-		binary.LittleEndian.PutUint16(buf[44+i*2:], uint16(s))
+		binary.LittleEndian.PutUint16(raw[i*2:], uint16(s))
 	}
-	return os.WriteFile(path, buf, 0o644)
+	return os.WriteFile(path, EncodePCM16WAV(raw, sampleRate), 0o644)
 }

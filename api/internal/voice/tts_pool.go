@@ -4,9 +4,15 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"time"
 
 	"vocalflow/api/internal/tts"
 )
+
+// defaultTTSPingInterval keeps pooled sockets ahead of Sarvam's 60-second
+// idle close. Without it, a spare dialled at session start is dead by the
+// time the owner speaks again a minute later.
+const defaultTTSPingInterval = 25 * time.Second
 
 // ttsPool keeps one active and one pre-dialled synthesis socket for a session.
 //
@@ -20,10 +26,11 @@ type ttsPool struct {
 	log     *slog.Logger
 	install func(*tts.Session)
 
-	mu     sync.Mutex
-	active *tts.Session
-	spare  *tts.Session
-	closed bool
+	mu           sync.Mutex
+	active       *tts.Session
+	spare        *tts.Session
+	closed       bool
+	pingInterval time.Duration
 }
 
 func newTTSPool(ctx context.Context, client *tts.Client, opts tts.Options, onAudio func(tts.Chunk), log *slog.Logger) (*ttsPool, error) {
@@ -61,22 +68,74 @@ func (p *ttsPool) dial() (*tts.Session, error) {
 		return nil, err
 	}
 	p.install(sess)
+	go p.keepalive(sess)
 	return sess, nil
 }
 
-// Active returns the current synthesis socket, dialling one if the pool has
-// none (for example after a failed replenish).
+// keepalive pings one pooled socket until it dies or is closed, so a spare
+// dialled at session start is still usable a minute (or ten) later.
+func (p *ttsPool) keepalive(sess *tts.Session) {
+	interval := p.pingInterval
+	if interval <= 0 {
+		interval = defaultTTSPingInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-sess.Done():
+			return
+		case <-ticker.C:
+			if err := sess.Ping(); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func alive(sess *tts.Session) bool {
+	if sess == nil {
+		return false
+	}
+	select {
+	case <-sess.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+// Active returns a live synthesis socket, replacing any that died while the
+// pool sat idle (the server closes sockets after 60 s of silence) and
+// dialling one if the pool has none.
 func (p *ttsPool) Active() (*tts.Session, error) {
 	p.mu.Lock()
-	active := p.active
-	closed := p.closed
-	p.mu.Unlock()
-
-	if active != nil {
+	if p.closed {
+		p.mu.Unlock()
+		return nil, context.Canceled
+	}
+	if alive(p.active) {
+		active := p.active
+		p.mu.Unlock()
 		return active, nil
 	}
-	if closed {
-		return nil, context.Canceled
+	deadActive, deadSpare := p.active, p.spare
+	p.active, p.spare = nil, nil
+	if alive(deadSpare) {
+		p.active = deadSpare
+		p.mu.Unlock()
+		if deadActive != nil {
+			deadActive.Close()
+		}
+		go p.replenish()
+		return deadSpare, nil
+	}
+	p.mu.Unlock()
+	if deadActive != nil {
+		deadActive.Close()
+	}
+	if deadSpare != nil {
+		deadSpare.Close()
 	}
 
 	sess, err := p.dial()
@@ -84,6 +143,11 @@ func (p *ttsPool) Active() (*tts.Session, error) {
 		return nil, err
 	}
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		sess.Close()
+		return nil, context.Canceled
+	}
 	if p.active == nil {
 		p.active = sess
 		p.mu.Unlock()

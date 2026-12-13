@@ -1015,6 +1015,29 @@ API_PORT=8081 NEXT_PUBLIC_API_URL=http://localhost:8081 docker compose up --buil
 `NEXT_PUBLIC_API_URL` is **baked into the web build**, so changing the API port/origin requires
 rebuilding `web`, not just restarting it.
 
+### 13.6 Voice lock (speaker verification, optional)
+
+Settings → Voice → **Enable voice recognition (speaker verification)** records
+10 seconds of the owner's voice (any language, no fixed sentence) and enrolls it
+with the local speaker-verification microservice (`POST /enroll`, keyed by the
+authenticated user ID). From then on, every spoken command is verified against
+that voiceprint before the assistant acts; a mismatch is refused with
+“User not verified.” Typed commands and on-screen buttons are not gated.
+
+Long utterances (2s+ of speech) are always verified. A short reply such as
+“haan” is allowed only within 5 minutes of a successful verification
+(`VOICE_AUTH_TRUST_SECONDS`); any mismatch, missing voiceprint or unreachable
+service clears that window and blocks **closed**. Turning the lock off deletes
+the voiceprint (`DELETE /users/{user_id}`).
+
+The service is a separate local deployment (not in this Compose file) publishing
+port 8000 on the host. Configure the API with `VOICE_AUTH_URL` and the shared
+`VOICE_AUTH_API_KEY`; in Compose use `VOICE_AUTH_URL=http://host.docker.internal:8000`
+(the `api` service already maps that host name). With no API key the feature is
+off and Settings hides the toggle behind “not configured”. The browser never
+sees the key, and the API stores no audio — only the on/off flag and enrollment
+time on the user record.
+
 ---
 
 ## 14. First-run walkthrough
@@ -1110,6 +1133,11 @@ Important rules:
 | `DECISION_MODEL` | `gemini-decision-1` | API | Decisions model name. |
 | `EMBEDDING_API_KEY` | empty | API | Tier 2 memory embeddings. No fallback key; empty leaves semantic memory off. |
 | `EMBEDDING_MODEL` | `gemini-embedding-001` | API | Embedding model. |
+| `VOICE_AUTH_URL` | `http://localhost:8000` | API | Speaker-verification service base URL. In Compose use `http://host.docker.internal:8000`. |
+| `VOICE_AUTH_API_KEY` | empty | API | Shared secret (`X-API-Key`) with the verification service. Empty disables the voice lock entirely. |
+| `VOICE_AUTH_THRESHOLD` | empty (service default 0.51) | API | Optional cosine-similarity cutoff, sent only when set. Invalid values are ignored with a boot warning. |
+| `VOICE_AUTH_TIMEOUT_MS` | `6000` | API | Timeout for enrollment/verification calls. |
+| `VOICE_AUTH_TRUST_SECONDS` | `300` | API | How long short utterances may ride on a recent successful verification. |
 
 ### 15.5 Text-to-speech
 

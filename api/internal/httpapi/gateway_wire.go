@@ -150,6 +150,10 @@ func (h *Handlers) gatewayWS(w http.ResponseWriter, r *http.Request) {
 		Language:  gatewayLanguage(r.URL.Query().Get("language")),
 		Keyterms:  h.gatewayKeyterms(r.Context(), business),
 		Dictation: r.URL.Query().Get("mode") == "dictation",
+		// The lock is read once, at socket open. Settings reloads the page
+		// after enabling or disabling so a live socket never carries a
+		// stale flag.
+		RequireSpeakerVerification: user.VoiceVerificationEnabled,
 	}
 	if business != nil {
 		info.BusinessID = business.ID.Hex()

@@ -81,6 +81,10 @@ services:
     env_file:
       - path: .env
         required: false
+    # The speaker-verification service runs outside this Compose file; the API
+    # reaches its host-published port through the host gateway.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     mem_limit: 3g

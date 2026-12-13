@@ -196,6 +196,10 @@ func (s *Session) Flush() error { return s.writeJSON(map[string]any{"type": "flu
 // Ping keeps an idle socket alive; the server closes after 60 s of silence.
 func (s *Session) Ping() error { return s.writeJSON(map[string]any{"type": "ping"}) }
 
+// Done closes when the read pump exits (socket closed or fatally errored).
+// Owners of pooled sessions use it to avoid handing a dead socket to a turn.
+func (s *Session) Done() <-chan struct{} { return s.done }
+
 // WaitFinal blocks until the completion event for the last flush arrives.
 func (s *Session) WaitFinal(ctx context.Context, timeout time.Duration) error {
 	timer := time.NewTimer(timeout)

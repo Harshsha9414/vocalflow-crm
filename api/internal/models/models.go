@@ -26,6 +26,11 @@ type User struct {
 	DPDPConsentVersion string              `bson:"dpdp_consent_version"`
 	CreatedAt          time.Time           `bson:"created_at"`
 	LastLoginAt        *time.Time          `bson:"last_login_at,omitempty"`
+	// VoiceVerificationEnabled is the per-user voice lock. The voiceprint
+	// itself lives only in the speaker-verification service; the API stores
+	// just this flag and when it was enrolled.
+	VoiceVerificationEnabled bool       `bson:"voice_verification_enabled,omitempty"`
+	VoiceEnrolledAt          *time.Time `bson:"voice_enrolled_at,omitempty"`
 }
 
 type Business struct {

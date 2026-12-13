@@ -68,6 +68,9 @@ func (h *Handlers) meta(w http.ResponseWriter, _ *http.Request) {
 		"silent_mode": h.modes.SilentMode(),
 		"demo_mode":   !h.modes.STT.Available,
 		"refine":      h.cfg.LLMRefine && h.llm != nil && h.llm.Available(),
+		"voice_verification": map[string]any{
+			"available": h.voiceAuth != nil,
+		},
 		"features": map[string]any{
 			"ptt":           h.cfg.VoicePTT,
 			"always_live":   h.cfg.VoiceAlwaysLive,
