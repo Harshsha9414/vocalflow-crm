@@ -506,11 +506,14 @@ export default function VoicePage() {
   const status = STATUS[phase];
   const active = phase === "listening" || phase === "capturing";
   // Before the mic is started there is no `ready` event yet. Use /v1/meta so
-  // the page tells the truth about whether Sarvam speech is configured.
-  const provider = ready?.mode.stt ?? meta?.modes.stt;
+  // the page tells the truth about whether Sarvam speech is configured. The
+  // gateway's ready frame carries no `mode` block, so every read falls back
+  // to meta through optional chains — a bare `ready.mode.stt` is the crash
+  // "cannot read properties of undefined (reading 'stt')".
+  const provider = ready?.mode?.stt ?? meta?.modes?.stt;
   // Belt and suspenders: a null languages array unmounted the voice page
   // (null.includes). Anything non-array falls back to English-only.
-  const rawLanguages = ready?.languages?.length ? ready.languages : (meta?.modes.stt.languages ?? ["en"]);
+  const rawLanguages = ready?.languages?.length ? ready.languages : (meta?.modes?.stt?.languages ?? ["en"]);
   const languages = Array.isArray(rawLanguages) ? rawLanguages : ["en"];
   const refineEnabled = ready?.refine ?? meta?.refine ?? false;
   const silentMode = ready?.silent_mode ?? meta?.silent_mode ?? true;
@@ -524,7 +527,7 @@ export default function VoicePage() {
           {provider?.available ? (
             <Badge tone="good">
               {provider.name}
-              {meta?.modes.stt.model ? ` · ${meta.modes.stt.model}` : ""} · STT
+              {meta?.modes?.stt?.model ? ` · ${meta.modes.stt.model}` : ""} · STT
             </Badge>
           ) : (
             <Badge tone="warn">STT off</Badge>

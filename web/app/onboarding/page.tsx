@@ -172,14 +172,14 @@ export default function OnboardingPage() {
   reviewRef.current = review;
 
   const t = useMemo(() => translator(lang), [lang]);
-  const sttAvailable = meta?.modes.stt.available !== false;
+  const sttAvailable = meta?.modes?.stt?.available !== false;
 
   // The language step has no chosen language yet, so listen in codemix. UPI is
   // Latin text and must not be transcribed as Devanagari.
   const voiceLanguage = useMemo(() => {
     if (step === "language") return "hinglish";
     if (step === "upi") return "en";
-    const available = meta?.modes.stt.languages ?? ["en"];
+    const available = meta?.modes?.stt?.languages ?? ["en"];
     const wanted = lang === "hinglish" ? "hinglish" : lang;
     return available.includes(wanted) ? wanted : "en";
   }, [step, lang, meta]);

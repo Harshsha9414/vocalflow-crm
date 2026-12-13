@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, ApiError, getMe, type Business, type Me, type Meta } from "@/lib/api";
@@ -51,6 +51,326 @@ function toForm(b?: Business | null): Form {
   };
 }
 
+function recordingExtension(mimeType: string): string {
+  const mime = mimeType.toLowerCase();
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("ogg") || mime.includes("opus")) return "ogg";
+  if (mime.includes("mp4")) return "m4a";
+  if (mime.includes("wav")) return "wav";
+  return "webm";
+}
+
+const RECORD_SECONDS = 10;
+
+function VoiceLockSettings({
+  enabled,
+  available,
+}: {
+  enabled: boolean;
+  available: boolean | null;
+}) {
+  const [showRecorder, setShowRecorder] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState(RECORD_SECONDS);
+  const [blob, setBlob] = useState<Blob | null>(null);
+  const [blobURL, setBlobURL] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const blobURLRef = useRef<string | null>(null);
+  const discardedRef = useRef(false);
+
+  function setURL(url: string | null) {
+    blobURLRef.current = url;
+    setBlobURL(url);
+  }
+
+  function clearTimer() {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }
+
+  function stopStream() {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }
+
+  function stopRecording() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    }
+  }
+
+  function discardRecording() {
+    // A stop already in flight must not resurrect the blob afterwards.
+    discardedRef.current = true;
+    if (blobURLRef.current) URL.revokeObjectURL(blobURLRef.current);
+    setURL(null);
+    setBlob(null);
+    chunksRef.current = [];
+  }
+
+  async function startRecording() {
+    setError(null);
+    discardRecording();
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setError("This browser cannot record. Try Chrome.");
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch {
+      setError("Microphone permission is needed to record your voice.");
+      return;
+    }
+    streamRef.current = stream;
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/ogg;codecs=opus",
+      "audio/mp4",
+    ];
+    const mimeType = candidates.find((candidate) => {
+      try {
+        return MediaRecorder.isTypeSupported(candidate);
+      } catch {
+        return false;
+      }
+    });
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType })
+      : new MediaRecorder(stream);
+    recorderRef.current = recorder;
+    chunksRef.current = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunksRef.current.push(event.data);
+    };
+    recorder.onstop = () => {
+      clearTimer();
+      stopStream();
+      recorderRef.current = null;
+      setRecording(false);
+      if (discardedRef.current) return;
+      const type = recorder.mimeType || mimeType || "audio/webm";
+      const recorded = new Blob(chunksRef.current, { type });
+      chunksRef.current = [];
+      setBlob(recorded);
+      setURL(URL.createObjectURL(recorded));
+    };
+    const startedAt = Date.now();
+    discardedRef.current = false;
+    setSecondsLeft(RECORD_SECONDS);
+    setRecording(true);
+    recorder.start();
+    timerRef.current = window.setInterval(() => {
+      const elapsed = (Date.now() - startedAt) / 1000;
+      setSecondsLeft(Math.max(0, Math.ceil(RECORD_SECONDS - elapsed)));
+      if (elapsed >= RECORD_SECONDS) stopRecording();
+    }, 100);
+  }
+
+  async function confirmRecording() {
+    if (!blob) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.enrollVoice(blob, `recording.${recordingExtension(blob.type)}`);
+      // A reload gives every open voice socket the new lock setting.
+      window.location.reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save your voice recording. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function turnOff() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.disableVoice();
+      window.location.reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not turn off voice lock. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      discardedRef.current = true;
+      clearTimer();
+      try {
+        recorderRef.current?.stop();
+      } catch {
+        /* already stopped */
+      }
+      stopStream();
+      if (blobURLRef.current) URL.revokeObjectURL(blobURLRef.current);
+    };
+    // Runs once, on unmount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (available === null) return null;
+  if (!available) {
+    return (
+      <div className="mt-4 rounded-md border border-crm-line px-3 py-2.5 text-sm text-muted">
+        Voice recognition is not configured on this server.
+      </div>
+    );
+  }
+
+  const canStopEarly = secondsLeft <= RECORD_SECONDS - 2;
+
+  return (
+    <div className="mt-4 rounded-md border border-crm-line px-3 py-3">
+      {enabled ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium">Voice lock is on</p>
+            <p className="text-xs text-muted">
+              Only your recorded voice can run voice commands on this account.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy || recording}
+              onClick={() => {
+                setShowRecorder(true);
+                setError(null);
+              }}
+              className="inline-flex h-8 items-center rounded-md border border-crm-line bg-white px-3 text-[12px] font-medium text-crm-text transition hover:bg-crm-hover disabled:opacity-60"
+            >
+              Record again
+            </button>
+            <button
+              type="button"
+              disabled={busy || recording}
+              onClick={() => void turnOff()}
+              className="inline-flex h-8 items-center rounded-md border border-crm-line bg-white px-3 text-[12px] font-medium text-crm-text transition hover:bg-crm-hover disabled:opacity-60"
+            >
+              {busy ? "Turning off…" : "Turn off"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <label className="flex items-center justify-between gap-4">
+          <span>
+            <span className="block text-sm font-medium">
+              Enable voice recognition (speaker verification)
+            </span>
+            <span className="text-xs text-muted">
+              Only your voice can run voice commands on this account.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={showRecorder}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setShowRecorder(on);
+              setError(null);
+              if (!on) {
+                stopRecording();
+                discardRecording();
+              }
+            }}
+            className="h-5 w-5 accent-vermillion"
+          />
+        </label>
+      )}
+
+      {showRecorder ? (
+        <div className="mt-4 space-y-3">
+          <p className="text-sm text-muted">
+            Record 10 seconds of your voice. Speak naturally, in any language.
+            There is no fixed sentence.
+          </p>
+
+          {recording ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-medium tabular-nums">
+                Recording… {secondsLeft}s
+              </span>
+              <button
+                type="button"
+                disabled={!canStopEarly}
+                onClick={stopRecording}
+                className="inline-flex h-8 items-center rounded-md bg-vermillion px-3 text-[12px] font-semibold text-white transition hover:bg-vermillion-dark disabled:opacity-60"
+              >
+                Stop
+              </button>
+              {!canStopEarly ? (
+                <span className="text-xs text-muted">Keep speaking for at least 2 seconds.</span>
+              ) : null}
+            </div>
+          ) : blob ? (
+            <div className="space-y-3">
+              {blobURL ? (
+                <audio controls src={blobURL} className="w-full max-w-sm" />
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void confirmRecording()}
+                  className="inline-flex h-8 items-center rounded-md bg-vermillion px-3 text-[12px] font-semibold text-white transition hover:bg-vermillion-dark disabled:opacity-60"
+                >
+                  {busy ? "Saving…" : "Use this recording"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void startRecording()}
+                  className="inline-flex h-8 items-center rounded-md border border-crm-line bg-white px-3 text-[12px] font-medium text-crm-text transition hover:bg-crm-hover disabled:opacity-60"
+                >
+                  Record again
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void startRecording()}
+              className="inline-flex h-8 items-center rounded-md bg-vermillion px-3 text-[12px] font-semibold text-white transition hover:bg-vermillion-dark"
+            >
+              Start recording
+            </button>
+          )}
+
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+        </div>
+      ) : error ? (
+        <div className="mt-3">
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
@@ -83,7 +403,7 @@ export default function SettingsPage() {
 
   const lang = normalizeLang(form.ui_language);
   const t = useMemo(() => translator(lang), [lang]);
-  const available = meta?.modes.stt.languages ?? ["en"];
+  const available = meta?.modes?.stt?.languages ?? ["en"];
 
   function set<K extends keyof Form>(key: K, value: Form[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -320,8 +640,8 @@ export default function SettingsPage() {
             </div>
             <div className="mt-4 rounded-2xl bg-paper px-4 py-3 text-xs leading-relaxed text-muted">
               <p>
-                Speech to text: <strong>{meta?.modes.stt.name ?? "—"}</strong>
-                {meta?.modes.stt.model ? ` · ${meta.modes.stt.model}` : ""}
+                Speech to text: <strong>{meta?.modes?.stt?.name ?? "—"}</strong>
+                {meta?.modes?.stt?.model ? ` · ${meta.modes.stt.model}` : ""}
               </p>
               <p className="mt-1">
                 Transcript cleanup: <strong>{meta?.modes.llm.name ?? "—"}</strong>
@@ -333,6 +653,10 @@ export default function SettingsPage() {
                   : "Hindi and Hinglish need SARVAM_API_KEY. Without it, speech input is off."}
               </p>
             </div>
+            <VoiceLockSettings
+              enabled={me.user.voice_verification_enabled}
+              available={meta ? (meta.voice_verification?.available ?? false) : null}
+            />
           </section>
 
           <section id="account" className="crm-card scroll-mt-24 p-5">

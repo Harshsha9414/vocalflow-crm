@@ -138,7 +138,7 @@ export default function DashboardPage() {
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-crm-muted">
         <StatusPill tone="good">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          {meta?.modes.stt.available ? "Sarvam" : "Voice off"} ready
+          {meta?.modes?.stt?.available ? "Sarvam" : "Voice off"} ready
         </StatusPill>
         <StatusPill>{meta?.modes.llm.available ? `Cleanup: ${meta.modes.llm.model ?? "Groq"}` : "Rules only"}</StatusPill>
         <span>·</span>

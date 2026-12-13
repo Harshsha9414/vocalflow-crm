@@ -182,7 +182,7 @@ export default function CRMShell({ children }: { children: React.ReactNode }) {
   }
 
   const businessName = me.business?.name || "Your business";
-  const voiceLabel = meta?.modes.stt.available
+  const voiceLabel = meta?.modes?.stt?.available
     ? meta.modes.stt.name.charAt(0).toUpperCase() + meta.modes.stt.name.slice(1)
     : "Voice off";
 
@@ -230,7 +230,7 @@ export default function CRMShell({ children }: { children: React.ReactNode }) {
           {!collapsed ? (
             <div className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[10px] text-crm-muted">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              {voiceLabel} · {meta?.modes.stt.languages?.includes("hi") ? "EN / HI" : "English"}
+              {voiceLabel} · {meta?.modes?.stt?.languages?.includes("hi") ? "EN / HI" : "English"}
             </div>
           ) : null}
         </div>

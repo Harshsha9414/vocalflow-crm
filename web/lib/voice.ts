@@ -18,9 +18,12 @@ export type ProviderInfo = {
 export type ReadyEvent = {
   type: "ready";
   session_id: string;
-  mode: { stt: ProviderInfo; tts: ProviderInfo; llm: ProviderInfo };
-  silent_mode: boolean;
-  business: { name: string };
+  // The gateway's ready frame today only carries type/session_id/
+  // tts_sample_rate. These fields stay optional so a frame that lacks one can
+  // never crash the page that renders it.
+  mode?: { stt: ProviderInfo; tts: ProviderInfo; llm: ProviderInfo };
+  silent_mode?: boolean;
+  business?: { name: string };
   languages?: string[];
   default_language?: string;
   refine?: boolean;
