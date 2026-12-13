@@ -864,7 +864,11 @@ func (s *gwSession) bargeIn() {
 	// 1. The client stops playing immediately, and the microphone reopens now
 	// rather than after the ring-out tail: the owner is speaking.
 	_ = s.sendJSON(map[string]any{"type": "flush_audio", "turn_seq": seq})
-	s.spk.Flush()
+	// Keep the echo gate closed for one tail after the flush: the first burst
+	// after a barge-in is often the assistant's own voice that the client's
+	// VAD collected during playback. A real interruption keeps talking and is
+	// captured fresh once the gate reopens.
+	s.spk.FlushWithTail(s.g.tail())
 
 	// 2. The turn is abandoned; its draft rolls back to the base it started from.
 	if turn != nil {

@@ -93,6 +93,18 @@ func (s *Speaker) Flush() {
 	s.mu.Unlock()
 }
 
+// FlushWithTail clears the queue but keeps the gate closed for one tail
+// period. The first burst after a barge-in is the most echo-suspect audio in
+// the whole session: it is whatever the VAD collected while the assistant was
+// speaking, which is all too often the assistant's own voice leaking through
+// the speakers. A genuine interruption continues talking after the bot stops,
+// and that fresh speech is captured normally.
+func (s *Speaker) FlushWithTail(tail time.Duration) {
+	s.mu.Lock()
+	s.until = s.now().Add(tail)
+	s.mu.Unlock()
+}
+
 // Speaking reports whether audio is currently queued (tail excluded). The turn
 // loop uses it to decide whether a speech-start event is a real barge-in.
 func (s *Speaker) Speaking() bool {

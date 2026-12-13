@@ -270,6 +270,9 @@ export default function VoicePage() {
   // One barge-in frame per bot turn: the RMS timer and the VAD end can both
   // observe the interruption, and the gateway must not receive duplicates.
   const bargeSentRef = useRef(false);
+  // When the assistant's playback last ended. A VAD start within the cooldown
+  // is the bot's own echo coming back through the speakers, not the owner.
+  const speakEndedAtRef = useRef(0);
 
   const ensureSocket = useCallback(async (): Promise<VoiceSocket> => {
     if (sockRef.current) {
@@ -300,6 +303,10 @@ export default function VoicePage() {
       if (event.type === "idle" || event.type === "interrupted") {
         speakingRef.current = false;
         bargeSentRef.current = false;
+        // The playback just stopped: the room still carries the assistant's
+        // voice for a few hundred milliseconds, and a VAD start here is far
+        // more likely to be the bot's own echo than the owner. Cool down.
+        speakEndedAtRef.current = Date.now();
         if (bargeTimerRef.current !== null) {
           window.clearTimeout(bargeTimerRef.current);
           bargeTimerRef.current = null;
@@ -379,6 +386,9 @@ export default function VoicePage() {
           // While the bot is speaking the RMS watcher in onFrameProcessed owns
           // the interruption; starting a new turn here would fight it.
           if (speakingRef.current) return;
+          // Just after playback the speakers are still ringing: a start here
+          // is the bot's own echo far more often than the owner.
+          if (Date.now() - speakEndedAtRef.current < 500) return;
           // A stale error from the previous turn reads like this one failed
           // too: drop the banner the moment the owner starts speaking again.
           setError(null);
@@ -392,10 +402,12 @@ export default function VoicePage() {
         },
         onSpeechEnd: (audio: Float32Array) => {
           if (speakingRef.current) {
-            // The owner spoke over the assistant: stop playback now, then send
-            // the interrupting utterance as the next command. WebSocket order
-            // guarantees the gateway rolls the abandoned turn back before it
-            // sees this audio.
+            // The owner spoke over the assistant — or the assistant's own
+            // voice leaked back through the speakers and tripped the VAD.
+            // Either way the captured audio is contaminated with TTS, so it
+            // must never be sent as a command: barge-in only stops playback,
+            // and whatever the owner says next is captured fresh once the
+            // mic reopens.
             if (bargeTimerRef.current !== null) {
               window.clearTimeout(bargeTimerRef.current);
               bargeTimerRef.current = null;
@@ -405,9 +417,7 @@ export default function VoicePage() {
               sock.bargeInNow();
             }
             void vad.pause();
-            sock.sendAudio(audio);
-            sock.send({ type: "utterance_end" });
-            setPhase("thinking");
+            setPhase("listening");
             return;
           }
           if (bargeTimerRef.current !== null) {
