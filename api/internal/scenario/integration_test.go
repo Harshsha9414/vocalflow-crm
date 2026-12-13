@@ -325,6 +325,79 @@ func TestAuditWrittenOnMoneyWrites(t *testing.T) {
 	}
 }
 
+// GST must split by the seller's and buyer's state, not always use IGST.
+func TestGSTIntraStateFromAddresses(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	rp := repo.New(f.db)
+	committer := commit.New(rp, commit.Config{})
+
+	if _, err := f.db.Collection("businesses").UpdateOne(ctx, bson.M{"_id": f.bizID},
+		bson.M{"$set": bson.M{"state_code": "23", "gst_enabled": true, "gst_inclusive": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Collection("customers").UpdateOne(ctx, bson.M{"_id": f.custID},
+		bson.M{"$set": bson.M{"address.state_code": "23"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	commitBill := func(customerID primitive.ObjectID, key string) *models.Invoice {
+		t.Helper()
+		res, err := committer.Commit(ctx, brain.CommitRequest{
+			SessionID: "ses-gst", BusinessID: f.bizID.Hex(), UserID: f.userID.Hex(),
+			IdempotencyKey: key, CustomerID: customerID.Hex(), CustomerName: "Customer",
+			Lines: []brain.CommitLine{{
+				ItemID: f.itemID.Hex(), ItemName: f.itemName, Qty: 1,
+				Unit: "packet", Mode: "rate", RatePaise: 10000, GSTRateBP: 500,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("%s commit: %v", key, err)
+		}
+		id, err := primitive.ObjectIDFromHex(res.InvoiceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inv, err := rp.InvoiceByID(ctx, f.bizID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inv
+	}
+
+	same := commitBill(f.custID, "gst-same")
+	if same.CGSTPaise <= 0 || same.SGSTPaise <= 0 || same.IGSTPaise != 0 {
+		t.Fatalf("same-state bill split wrong: cgst=%d sgst=%d igst=%d",
+			same.CGSTPaise, same.SGSTPaise, same.IGSTPaise)
+	}
+	if same.PlaceOfSupply != "23" {
+		t.Fatalf("place of supply = %q, want 23", same.PlaceOfSupply)
+	}
+
+	otherCustomerID := primitive.NewObjectID()
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": otherCustomerID, "business_id": f.bizID, "name": "Other State",
+		"name_normalized": "other state", "balance_paise": int64(0), "is_walkin": false,
+		"address": bson.M{"state_code": "27"},
+	})
+	other := commitBill(otherCustomerID, "gst-other")
+	if other.IGSTPaise <= 0 || other.CGSTPaise != 0 || other.SGSTPaise != 0 {
+		t.Fatalf("other-state bill split wrong: cgst=%d sgst=%d igst=%d",
+			other.CGSTPaise, other.SGSTPaise, other.IGSTPaise)
+	}
+
+	emptyCustomerID := primitive.NewObjectID()
+	mustInsert(t, f.db, "customers", bson.M{
+		"_id": emptyCustomerID, "business_id": f.bizID, "name": "No State",
+		"name_normalized": "no state", "balance_paise": int64(0), "is_walkin": false,
+	})
+	empty := commitBill(emptyCustomerID, "gst-empty")
+	if empty.CGSTPaise <= 0 || empty.SGSTPaise <= 0 || empty.IGSTPaise != 0 {
+		t.Fatalf("missing buyer state should be intra-state: cgst=%d sgst=%d igst=%d",
+			empty.CGSTPaise, empty.SGSTPaise, empty.IGSTPaise)
+	}
+}
+
 // The walkthrough: build a bill, confirm it, then prove what actually landed.
 func TestInvoiceCommitPersistsEverything(t *testing.T) {
 	f := newFixture(t)

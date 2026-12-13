@@ -40,6 +40,41 @@ func TestBuildWalkthroughBill(t *testing.T) {
 	}
 }
 
+func TestBuildIntraStateSplitsCGSTAndSGST(t *testing.T) {
+	inv, _, _, err := Build(brain.CommitRequest{
+		Lines: []brain.CommitLine{{
+			ItemName: "biscuits", Qty: 1, Unit: "packet",
+			Mode: "rate", RatePaise: 10000, GSTRateBP: 500,
+		}},
+	}, models.CustomerSnapshot{}, Config{GSTEnabled: true, IntraState: true}, "gst-intra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.CGSTPaise <= 0 || inv.SGSTPaise <= 0 || inv.IGSTPaise != 0 {
+		t.Fatalf("intra split wrong: cgst=%d sgst=%d igst=%d",
+			inv.CGSTPaise, inv.SGSTPaise, inv.IGSTPaise)
+	}
+	if inv.CGSTPaise+inv.SGSTPaise != inv.TaxPaise {
+		t.Fatalf("cgst+sgst = %d, tax = %d", inv.CGSTPaise+inv.SGSTPaise, inv.TaxPaise)
+	}
+}
+
+func TestBuildInterStateUsesIGST(t *testing.T) {
+	inv, _, _, err := Build(brain.CommitRequest{
+		Lines: []brain.CommitLine{{
+			ItemName: "biscuits", Qty: 1, Unit: "packet",
+			Mode: "rate", RatePaise: 10000, GSTRateBP: 500,
+		}},
+	}, models.CustomerSnapshot{}, Config{GSTEnabled: true, IntraState: false}, "gst-inter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.IGSTPaise <= 0 || inv.CGSTPaise != 0 || inv.SGSTPaise != 0 {
+		t.Fatalf("inter split wrong: cgst=%d sgst=%d igst=%d",
+			inv.CGSTPaise, inv.SGSTPaise, inv.IGSTPaise)
+	}
+}
+
 func TestBuildMultiItem(t *testing.T) {
 	inv, _, _, err := Build(brain.CommitRequest{
 		Lines: []brain.CommitLine{

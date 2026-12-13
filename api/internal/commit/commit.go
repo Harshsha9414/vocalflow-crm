@@ -64,10 +64,12 @@ func (c *Committer) createInvoice(ctx context.Context, req brain.CommitRequest) 
 
 	cfg := c.cfg
 	cfg.TurnID = req.SessionID
+	sellerState := ""
 	if biz, err := c.repo.BusinessByID(ctx, businessID); err == nil {
 		cfg.GSTEnabled = biz.GSTEnabled
 		cfg.GSTInclusive = biz.GSTInclusive
-		cfg.PlaceOfSupply = biz.StateCode
+		sellerState = strings.TrimSpace(biz.StateCode)
+		cfg.PlaceOfSupply = sellerState
 		if biz.InvoicePrefix != "" {
 			cfg.Prefix = biz.InvoicePrefix
 		}
@@ -94,6 +96,11 @@ func (c *Committer) createInvoice(ctx context.Context, req brain.CommitRequest) 
 		snapshot.GSTIN = cust.GSTIN
 		snapshot.StateCode = cust.Address.StateCode
 	}
+
+	if snapshot.StateCode != "" {
+		cfg.PlaceOfSupply = snapshot.StateCode
+	}
+	cfg.IntraState = sameState(sellerState, snapshot.StateCode)
 
 	key := strings.TrimSpace(req.IdempotencyKey)
 	if key == "" {
@@ -328,6 +335,18 @@ func Build(req brain.CommitRequest, snapshot models.CustomerSnapshot, cfg Config
 	}
 
 	return inv, movements, debit, nil
+}
+
+// sameState decides the GST split. A missing buyer state means a local/walk-in
+// sale and stays intra-state; a missing seller state cannot prove inter-state,
+// so it also defaults to intra-state rather than charging IGST by accident.
+func sameState(seller, buyer string) bool {
+	seller = strings.TrimSpace(seller)
+	buyer = strings.TrimSpace(buyer)
+	if seller == "" || buyer == "" {
+		return true
+	}
+	return seller == buyer
 }
 
 func newKey() string {
