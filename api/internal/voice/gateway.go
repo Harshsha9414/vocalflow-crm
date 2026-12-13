@@ -322,6 +322,10 @@ func (s *gwSession) readLoop() error {
 				// Client-side VAD heard the owner while audio was playing. This is
 				// the only interrupt signal available when the echo gate is on.
 				s.bargeIn()
+			case "finalize":
+				s.submitControl("finalize bill")
+			case "cancel":
+				s.submitControl("cancel bill")
 			case "text":
 				// Typed escape hatch: the same pipeline, no audio.
 				if text := strings.TrimSpace(msg.Text); text != "" {
@@ -340,6 +344,12 @@ func (s *gwSession) readLoop() error {
 			}
 		}
 	}
+}
+
+// submitControl turns a screen control into the same turn a spoken phrase would
+// produce. It keeps the buttons working without a second brain path.
+func (s *gwSession) submitControl(text string) {
+	s.onFinal(stt.Result{Text: text, Language: s.info.Language})
 }
 
 // onFinal buffers finalized segments and dispatches once the speaker has

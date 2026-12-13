@@ -602,6 +602,46 @@ func TestUndoExpiresAfterWindow(t *testing.T) {
 	}
 }
 
+// The screen controls are ordinary exact phrases, not a second brain path.
+func TestBrainControlPhrases(t *testing.T) {
+	h := newHarness(t)
+	setBill := func() {
+		if err := h.manager.Apply(h.turn, func(st *voice.State) error {
+			st.Draft = voice.Draft{
+				Kind: "bill", CustomerID: "cust-shyam", CustomerName: "Shyam",
+				Lines: []voice.DraftLine{{
+					ItemID: "item-biscuits", ItemName: "biscuits", Qty: "1",
+					Unit: "packet", AmountMode: "rate", RatePaise: 2000,
+				}},
+			}
+			st.Pending = nil
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setBill()
+	reply, err := h.brain.Reply(context.Background(), h.turn, "finalize bill", h.stateOf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "पक्का") {
+		t.Fatalf("finalize reply = %q", reply)
+	}
+	if st := h.stateOf(t); st.Pending == nil || st.Pending.Kind != "bill.commit" {
+		t.Fatalf("finalize pending = %+v", st.Pending)
+	}
+
+	setBill()
+	if _, err := h.brain.Reply(context.Background(), h.turn, "cancel bill", h.stateOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.stateOf(t); st.Pending != nil || !st.Draft.Empty() {
+		t.Fatalf("cancel left state: pending=%+v draft=%+v", st.Pending, st.Draft)
+	}
+}
+
 // A fact is stored only after confirmation, and stored verbatim.
 func TestSaveMemoryRequiresConfirmation(t *testing.T) {
 	h := newHarness(t)

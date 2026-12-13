@@ -491,6 +491,27 @@ func TestGatewayTypedTurn(t *testing.T) {
 	}
 }
 
+func TestGatewayFinalizeAndCancelFrames(t *testing.T) {
+	h := newHarness(t, 10*time.Millisecond)
+	h.readUntil("ready", 2*time.Second)
+
+	if err := writeJSON(h.client, map[string]any{"type": "finalize"}); err != nil {
+		t.Fatalf("write finalize: %v", err)
+	}
+	fin := h.readUntil("final", 2*time.Second)
+	if fin["text"] != "finalize bill" {
+		t.Fatalf("finalize text = %v", fin["text"])
+	}
+
+	if err := writeJSON(h.client, map[string]any{"type": "cancel"}); err != nil {
+		t.Fatalf("write cancel: %v", err)
+	}
+	fin = h.readUntil("final", 2*time.Second)
+	if fin["text"] != "cancel bill" {
+		t.Fatalf("cancel text = %v", fin["text"])
+	}
+}
+
 // The echo gate must never feed queued playback back to the recogniser.
 func TestEchoGateMutesMicDuringPlayback(t *testing.T) {
 	h := newHarness(t, 600*time.Millisecond)

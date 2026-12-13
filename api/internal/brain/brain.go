@@ -823,8 +823,8 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 	// A few exact control phrases bypass the model. They are intentionally
 	// narrow: a pending gate above always wins.
 	if st.Pending == nil {
-		if name, ok := controlTool(transcript); ok {
-			if _, err := b.Registry.Call(ctx, turn, st, name, json.RawMessage(`{}`), transcript); err != nil {
+		if name, args, ok := controlTool(transcript); ok {
+			if _, err := b.Registry.Call(ctx, turn, st, name, args, transcript); err != nil {
 				return err.Error(), nil
 			}
 			if updated, err := b.Manager.Resume(ctx, turn.SessionID()); err == nil && updated.Pending != nil {
@@ -1115,12 +1115,16 @@ func optionalString(s string) *string {
 
 // controlTool recognises the small set of exact phrases that must not depend on
 // the model choosing a tool. Task 7 extends this with finalize/cancel.
-func controlTool(transcript string) (string, bool) {
+func controlTool(transcript string) (string, json.RawMessage, bool) {
 	switch strings.ToLower(strings.TrimSpace(transcript)) {
 	case "undo", "undo that", "undo last":
-		return "undo_last", true
+		return "undo_last", json.RawMessage(`{}`), true
+	case "finalize bill", "finalise bill":
+		return "finalize_bill", json.RawMessage(`{"prompt":"बिल पक्का करें?"}`), true
+	case "cancel bill":
+		return "cancel_bill", json.RawMessage(`{}`), true
 	}
-	return "", false
+	return "", nil, false
 }
 
 func draftBrief(st voice.State) string {
