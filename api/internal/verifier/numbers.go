@@ -267,12 +267,10 @@ func hindiUnder100(n int64) string {
 // above ₹99: Hindi words and the digits. Below that, digits alone are
 // unambiguous and shorter.
 func AmountForSpeech(paise int64) string {
-	rupees := paise / 100
-	digits := strconv.FormatInt(rupees, 10)
-	if rupees > 99 {
-		return fmt.Sprintf("%s — %s रुपये", HindiAmount(rupees), digits)
-	}
-	return digits + " रुपये"
+	// English digits only for now: English TTS reads them cleanly, and the
+	// doubled Hindi format ("bees hazaar — 20000 rupaye") returns with the
+	// multi-language version.
+	return fmt.Sprintf("%d rupees", paise/100)
 }
 
 // Ack is the templated confirmation spoken after a commit. It is rendered from
@@ -281,21 +279,21 @@ func AmountForSpeech(paise int64) string {
 func Ack(customer string, totalPaise int64, extra string) string {
 	name := strings.TrimSpace(customer)
 	if name == "" {
-		name = "बिल"
+		name = "Bill"
 	} else {
-		name = name + " का बिल"
+		name = name + "'s bill"
 	}
 	if extra != "" {
 		extra = " " + extra
 	}
-	return fmt.Sprintf("%s, %s, सेव हो गया।%s", name, AmountForSpeech(totalPaise), extra)
+	return fmt.Sprintf("%s %s saved.%s", name, AmountForSpeech(totalPaise), extra)
 }
 
 // AckPayment is the receipt acknowledgement; it never invents a balance.
 func AckPayment(customer string, amountPaise int64) string {
 	name := strings.TrimSpace(customer)
 	if name == "" {
-		name = "पेमेंट"
+		name = "Payment"
 	}
-	return fmt.Sprintf("%s, %s, जमा हो गया।", name, AmountForSpeech(amountPaise))
+	return fmt.Sprintf("%s of %s received.", name, AmountForSpeech(amountPaise))
 }

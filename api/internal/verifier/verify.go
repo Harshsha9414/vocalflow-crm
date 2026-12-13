@@ -85,19 +85,19 @@ func ClarificationFor(err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, ErrQtyNotSpoken):
-		return "कितना? मात्रा फिर से बोलिए।"
+		return "How much? Say the quantity again."
 	case errors.Is(err, ErrPriceNotSpoken):
-		return "भाव क्या है? रेट बोलिए, या पक्का कीजिए कि डिफ़ॉल्ट रेट ठीक है।"
+		return "What is the rate? Say the rate, or confirm the default rate is fine."
 	case errors.Is(err, ErrNoLines):
-		return "कौन सा आइटम और कितना?"
+		return "Which item and how much?"
 	case errors.Is(err, ErrBadQuantity):
-		return "मात्रा समझ नहीं आई। फिर से बोलिए।"
+		return "I did not understand the quantity. Say it again."
 	case errors.Is(err, ErrBadPrice):
-		return "भाव समझ नहीं आया। रेट बोलिए।"
+		return "I did not understand the rate. Say the rate."
 	case errors.Is(err, ErrModeUnsupported):
-		return "रेट बोल रहे हैं या कुल रकम?"
+		return "Is that the rate or the total amount?"
 	default:
-		return "जानकारी पूरी नहीं है। फिर से बोलिए।"
+		return "I need more details. Say it again."
 	}
 }
 

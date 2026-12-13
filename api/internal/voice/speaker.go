@@ -3,8 +3,6 @@ package voice
 import (
 	"context"
 	"time"
-
-	"vocalflow/api/internal/stt"
 )
 
 // Speaker verification (the per-user voice lock) lives here. The gateway
@@ -159,11 +157,10 @@ type speakerBlock struct {
 	retryable bool
 }
 
-func (b *speakerBlock) spoken(language string) string {
-	if stt.NormalizeLanguage(language) == stt.LanguageEnglish {
-		return b.msgEn
-	}
-	return b.msgHi
+func (b *speakerBlock) spoken(_ string) string {
+	// English-only for now; the per-language messages stay available for the
+	// multi-language version.
+	return b.msgEn
 }
 
 func speakerBlocks() map[string]*speakerBlock {

@@ -16,7 +16,7 @@ type TemplateResponder struct{}
 func (TemplateResponder) Reply(_ context.Context, _ *Turn, transcript string, st State) (string, error) {
 	draft := st.Draft.Summary()
 	if draft == "" || draft == "no draft" {
-		return fmt.Sprintf("आपने कहा: %s", transcript), nil
+		return fmt.Sprintf("You said: %s", transcript), nil
 	}
-	return fmt.Sprintf("आपने कहा: %s। ड्राफ़्ट: %s", transcript, draft), nil
+	return fmt.Sprintf("You said: %s. Draft: %s", transcript, draft), nil
 }

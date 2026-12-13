@@ -167,6 +167,18 @@ type Registry struct {
 	Memory  Memory
 }
 
+// latinName rejects Devanagari (or any non-Latin) script in stored names.
+// Names are data matched by the resolver, and cross-script search does not
+// exist yet, so a name stored as "अमन" would be invisible to the query "aman".
+func latinName(kind, name string) error {
+	for _, r := range name {
+		if r >= 0x0900 && r <= 0x097F {
+			return fmt.Errorf("%s names must be written in English letters; rewrite %q as romanised Hindi, e.g. aman", kind, name)
+		}
+	}
+	return nil
+}
+
 // resolveCustomer returns an exact customer, or asks the entity gate to choose
 // when the resolver produced 2–5 plausible names.
 func (r *Registry) resolveCustomer(ctx context.Context, businessID, name, utterance string) (Customer, []Customer, error) {
@@ -584,10 +596,10 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			// explicit instruction instead of relying on question intonation.
 			prompt := strings.TrimSpace(a.Prompt)
 			if prompt == "" {
-				prompt = "बिल पक्का करना है?"
+				prompt = "Confirm this bill?"
 			}
-			if !strings.Contains(prompt, "बोलिए") {
-				prompt += " हाँ या ना बोलिए।"
+			if !strings.Contains(prompt, "Say yes or no") {
+				prompt += " Say yes or no."
 			}
 			st.Pending = &voice.Pending{
 				Kind:       "bill.commit",
@@ -663,7 +675,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		}
 		name := cust.Name
 		if a.Walkin || name == "" {
-			name = "कैश"
+			name = "Cash"
 		}
 
 		return r.mutate(turn, transcript, func(st *voice.State) error {
@@ -676,7 +688,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "bill.pay.commit",
 				ProposalID: st.Draft.PaymentKey,
-				Prompt:     fmt.Sprintf("%s का बिल बनाकर %d रुपये जमा करना है? हाँ या ना बोलिए।", name, a.AmountPaise/100),
+				Prompt:     fmt.Sprintf("Make %s's bill and take %d rupees? Say yes or no.", name, a.AmountPaise/100),
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -745,7 +757,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:       "payment.commit",
 				ProposalID: draft.PaymentKey,
 				TargetID:   draft.PaymentKey,
-				Prompt:     fmt.Sprintf("%s से %d रुपये जमा करना है? हाँ या ना बोलिए।", cust.Name, amount/100),
+				Prompt:     fmt.Sprintf("Take %d rupees from %s? Say yes or no.", amount/100, cust.Name),
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -799,7 +811,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "memory.save", ProposalID: proposalID(turn, "mem"),
-				Prompt:    fmt.Sprintf("याद रख लूँ: %q? हाँ या ना बोलिए।", fact),
+				Prompt:    fmt.Sprintf("Remember this: %q? Say yes or no.", fact),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -928,6 +940,9 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if name == "" {
 			return "", fmt.Errorf("what is the customer's name?")
 		}
+		if err := latinName("customer", name); err != nil {
+			return "", err
+		}
 		// Refuse a second record for a name that already resolves exactly.
 		if existing, _, err := r.CRM.FindCustomer(ctx, turn.BusinessID(), name); err == nil && existing.ID != "" {
 			return "", fmt.Errorf("%s already exists", existing.Name)
@@ -939,7 +954,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "customer.commit", ProposalID: proposalID(turn, "cust"),
-				Prompt:    fmt.Sprintf("%s को नया ग्राहक जोड़ना है? हाँ या ना बोलिए।", name),
+				Prompt:    fmt.Sprintf("Add %s as a new customer? Say yes or no.", name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -986,19 +1001,19 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		}
 		parts := []string{cust.Name}
 		if name != "" {
-			parts = append(parts, "नाम: "+name)
+			parts = append(parts, "name: "+name)
 		}
 		if phone != "" {
-			parts = append(parts, "फोन: "+phone)
+			parts = append(parts, "phone: "+phone)
 		}
 		if address != "" {
-			parts = append(parts, "पता: "+address)
+			parts = append(parts, "address: "+address)
 		}
 		if gstin != "" {
 			parts = append(parts, "GSTIN: "+gstin)
 		}
 		if stateCode != "" {
-			parts = append(parts, "राज्य कोड: "+stateCode)
+			parts = append(parts, "state code: "+stateCode)
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Draft = voice.Draft{
@@ -1013,7 +1028,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "customer.update",
 				ProposalID: proposalID(turn, "cust-upd"),
-				Prompt:     strings.Join(parts, " · ") + " अपडेट करना है? हाँ या ना बोलिए।",
+				Prompt:     strings.Join(parts, " · ") + " — update this? Say yes or no.",
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -1050,25 +1065,25 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		}
 		parts := []string{item.Name}
 		if name != "" {
-			parts = append(parts, "नाम: "+name)
+			parts = append(parts, "name: "+name)
 		}
 		if unit != "" {
-			parts = append(parts, "इकाई: "+unit)
+			parts = append(parts, "unit: "+unit)
 		}
 		if a.SellPricePaise != nil {
-			parts = append(parts, fmt.Sprintf("भाव: %.2f रुपये", float64(*a.SellPricePaise)/100))
+			parts = append(parts, fmt.Sprintf("rate: %.2f rupees", float64(*a.SellPricePaise)/100))
 		}
 		if a.CostPricePaise != nil {
-			parts = append(parts, fmt.Sprintf("लागत: %.2f रुपये", float64(*a.CostPricePaise)/100))
+			parts = append(parts, fmt.Sprintf("cost: %.2f rupees", float64(*a.CostPricePaise)/100))
 		}
 		if a.GSTRateBP != nil {
 			parts = append(parts, fmt.Sprintf("GST: %.2f%%", float64(*a.GSTRateBP)/100))
 		}
 		if a.LowStockThreshold != nil {
-			parts = append(parts, fmt.Sprintf("कम स्टॉक: %.2f", *a.LowStockThreshold))
+			parts = append(parts, fmt.Sprintf("low stock: %.2f", *a.LowStockThreshold))
 		}
 		if len(a.Aliases) > 0 {
-			parts = append(parts, "उपनाम: "+strings.Join(a.Aliases, ", "))
+			parts = append(parts, "aliases: "+strings.Join(a.Aliases, ", "))
 		}
 		return r.mutate(turn, transcript, func(st *voice.State) error {
 			st.Draft = voice.Draft{
@@ -1085,7 +1100,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind:       "item.update",
 				ProposalID: proposalID(turn, "item-upd"),
-				Prompt:     strings.Join(parts, " · ") + " अपडेट करना है? हाँ या ना बोलिए।",
+				Prompt:     strings.Join(parts, " · ") + " — update this? Say yes or no.",
 				OpenedSeq:  turn.Seq(),
 			}
 			return nil
@@ -1127,7 +1142,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				}
 				st.Pending = &voice.Pending{
 					Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
-					Prompt:    fmt.Sprintf("%s में %.0f %s जोड़ना है? हाँ या ना बोलिए।", item.Name, a.Qty, unit),
+					Prompt:    fmt.Sprintf("Add %.0f %s to %s? Say yes or no.", a.Qty, unit, item.Name),
 					OpenedSeq: turn.Seq(),
 				}
 				return nil
@@ -1141,6 +1156,9 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 		if name == "" {
 			return "", fmt.Errorf("which item arrived?")
 		}
+		if err := latinName("item", name); err != nil {
+			return "", err
+		}
 		if unit == "" {
 			unit = "piece"
 		}
@@ -1153,7 +1171,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			}
 			st.Pending = &voice.Pending{
 				Kind: "stock.commit", ProposalID: proposalID(turn, "stock"),
-				Prompt:    fmt.Sprintf("%s को नया आइटम बनाकर %.0f %s जोड़ना है? हाँ या ना बोलिए।", name, a.Qty, unit),
+				Prompt:    fmt.Sprintf("Create new item %s with %.0f %s? Say yes or no.", name, a.Qty, unit),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1177,7 +1195,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind: "customer.delete", ProposalID: proposalID(turn, "del-cust"),
 				TargetID: cust.ID, Destructive: true,
-				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का? हाँ या ना बोलिए।", cust.Name),
+				Prompt:    fmt.Sprintf("Delete %s? Say yes or no.", cust.Name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1201,7 +1219,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			st.Pending = &voice.Pending{
 				Kind: "item.delete", ProposalID: proposalID(turn, "del-item"),
 				TargetID: item.ID, Destructive: true,
-				Prompt:    fmt.Sprintf("%s को डिलीट करना है? पक्का? हाँ या ना बोलिए।", item.Name),
+				Prompt:    fmt.Sprintf("Delete %s? Say yes or no.", item.Name),
 				OpenedSeq: turn.Seq(),
 			}
 			return nil
@@ -1218,14 +1236,14 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 			p = voice.Pending{
 				Kind: "invoice.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
-				Prompt:      fmt.Sprintf("%s का बिल %s undo करना है? पक्का? हाँ या ना बोलिए।", c.LastCustomerName, c.LastNumber),
+				Prompt:      fmt.Sprintf("Undo %s's bill %s? Say yes or no.", c.LastCustomerName, c.LastNumber),
 				Destructive: true, OpenedSeq: turn.Seq(),
 			}
 		case "payment":
 			p = voice.Pending{
 				Kind: "payment.void", ProposalID: proposalID(turn, "undo"),
 				TargetID:    c.LastID,
-				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है? पक्का? हाँ या ना बोलिए।", c.LastCustomerName, c.LastAmountPaise/100),
+				Prompt:      fmt.Sprintf("Void %s's payment of %d rupees? Say yes or no.", c.LastCustomerName, c.LastAmountPaise/100),
 				Destructive: true, OpenedSeq: turn.Seq(),
 			}
 		default:
@@ -1269,7 +1287,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:        "payment.void",
 				ProposalID:  proposalID(turn, "void-pay"),
 				TargetID:    pay.ID,
-				Prompt:      fmt.Sprintf("%s का %d रुपये का पेमेंट void करना है? पक्का? हाँ या ना बोलिए।", cust.Name, pay.AmountPaise/100),
+				Prompt:      fmt.Sprintf("Void %s's payment of %d rupees? Say yes or no.", cust.Name, pay.AmountPaise/100),
 				Destructive: true,
 				OpenedSeq:   turn.Seq(),
 			}
@@ -1302,7 +1320,7 @@ func (r *Registry) Call(ctx context.Context, turn *voice.Turn, st voice.State, n
 				Kind:        "invoice.void",
 				ProposalID:  proposalID(turn, "void"),
 				TargetID:    inv.ID,
-				Prompt:      fmt.Sprintf("%s का बिल %s void करना है? पक्का? हाँ या ना बोलिए।", inv.CustomerName, inv.Number),
+				Prompt:      fmt.Sprintf("Void %s's bill %s? Say yes or no.", inv.CustomerName, inv.Number),
 				Destructive: true,
 				OpenedSeq:   turn.Seq(),
 			}

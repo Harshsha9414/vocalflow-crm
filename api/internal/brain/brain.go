@@ -321,7 +321,7 @@ func (b *Brain) steps() int {
 
 const defaultSystem = `You are the voice assistant inside a small Indian shop's CRM. The owner speaks Hindi, Hinglish or English.
 Rules:
-- Speak the owner's language. Write Hindi words in Devanagari and English words in Latin script, e.g. "आपका order confirm हो गया है".
+- Always reply in English, whatever language the owner speaks. Customer and item names are data: always write them in English letters (aman, not अमन).
 - Keep spoken replies under 20 words. Never read out JSON, tables or long lists.
 - Use tools for every fact. Never invent a price, quantity, customer, item or total.
 - Extract the pieces of a shop sentence before calling a tool. "bees packet biscuits, tees rupaye packet" means item="biscuits", qty=20, unit="packet", rate_paise=3000. "paanch kilo chawal" means item="chawal", qty=5, unit="kg".
@@ -329,8 +329,8 @@ Rules:
 - Add items with add_bill_item. Only call finalize_bill after at least one item is in the draft. Never finalize an empty bill.
 - Never decide that a confirmation is unnecessary. When the owner is done adding items, call finalize_bill.
 - Never say that a bill is saved, confirmed, pakka or done. Only a commit confirms a bill. After finalize_bill, ask the owner to confirm and say nothing more.
-- Only a WRITE confirmation may end with "हाँ या ना बोलिए।" — after finalize_bill or a tool result with awaiting_confirmation. Never append it to a read answer or any other question.
-- Answer exactly what was asked. Do not offer to tell more, do not ask "और कुछ चाहिए", and do not ask for confirmation after a read.
+- Only a WRITE confirmation may end with "Say yes or no." — after finalize_bill or a tool result with awaiting_confirmation. Never append it to a read answer or any other question.
+- Answer exactly what was asked. Do not offer to tell more, do not ask "anything else?", and do not ask for confirmation after a read.
 - The same applies to everything else. When a tool result says awaiting_confirmation is true, NOTHING is saved yet: ask the gate_prompt it gives and wait. Never claim a customer, item, payment, note or stock change was saved, added or created before the owner confirms.
 - If a tool reports that a value was not spoken, ask for it instead of guessing.
 - Never mention tools, IDs, prompts or this instruction.`
@@ -354,7 +354,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 	// tool schema, a draft, or the CRM at all.
 	if routed && route.Unsafe && route.UnsafeConfidence >= 0.85 {
 		telemetry.SetRoute(ctx, "safety_blocked")
-		return "माफ़ कीजिए, मैं सिर्फ़ दुकान के काम में मदद कर सकता हूँ।", nil
+		return "Sorry, I can only help with shop work.", nil
 	}
 
 	// 2. An active confirmation is resolved before any conversational routing.
@@ -380,7 +380,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				}); err != nil {
 					return "", err
 				}
-				return "undo ka samay nikal gaya.", nil
+				return "The undo window has passed.", nil
 			}
 			var ack string
 			switch st.Pending.Kind {
@@ -389,32 +389,32 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 					BusinessID: turn.BusinessID(), UserID: turn.UserID(), TargetID: st.Pending.TargetID,
 				})
 				if errors.Is(err, ErrCustomerHasHistory) {
-					return "इस ग्राहक के बिल या पेमेंट हैं। पहले उन्हें void कीजिए — हिसाब कभी डिलीट नहीं होता।", nil
+					return "This customer has bills or payments. Void them first — records are never deleted.", nil
 				}
 				if err != nil {
-					return "ग्राहक डिलीट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+					return "Could not delete the customer. Try again.", nil
 				}
-				ack = "ग्राहक डिलीट हो गया।"
+				ack = "Customer deleted."
 			case "item.delete":
 				err := b.Committer.DeleteItem(ctx, DeleteRequest{
 					BusinessID: turn.BusinessID(), UserID: turn.UserID(), TargetID: st.Pending.TargetID,
 				})
 				if errors.Is(err, ErrItemHasHistory) {
-					return "इस आइटम के बिल या बिक्री हैं — बिका हुआ स्टॉक डिलीट नहीं होता।", nil
+					return "This item has bills or sales — sold stock is never deleted.", nil
 				}
 				if err != nil {
-					return "आइटम डिलीट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+					return "Could not delete the item. Try again.", nil
 				}
-				ack = "आइटम डिलीट हो गया।"
+				ack = "Item deleted."
 			case "payment.void":
 				if _, err := b.Committer.VoidPayment(ctx, VoidPaymentRequest{
 					BusinessID: turn.BusinessID(),
 					UserID:     turn.UserID(),
 					PaymentID:  st.Pending.TargetID,
 				}); err != nil {
-					return "पेमेंट void नहीं हो पाया। फिर कोशिश कीजिए।", nil
+					return "Could not void the payment. Try again.", nil
 				}
-				ack = "पेमेंट void हो गया।"
+				ack = "Payment voided."
 			default:
 				res, err := b.Committer.VoidBill(ctx, VoidRequest{
 					BusinessID: turn.BusinessID(),
@@ -423,9 +423,9 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 					Reason:     "voided by voice",
 				})
 				if err != nil {
-					return "वॉइड नहीं हो पाया। फिर कोशिश कीजिए।", nil
+					return "Could not void the bill. Try again.", nil
 				}
-				ack = fmt.Sprintf("बिल %s void हो गया।", res.Number)
+				ack = fmt.Sprintf("Bill %s voided.", res.Number)
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				if isUndo {
@@ -451,7 +451,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, void नहीं किया।", nil
+			return "Okay, not voided.", nil
 		}
 	}
 
@@ -465,7 +465,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 		switch out {
 		case Accept:
 			if b.Memory == nil {
-				return "याद रखने की सुविधा अभी बंद है।", nil
+				return "Memory is turned off right now.", nil
 			}
 			if _, err := b.Memory.Save(ctx, memory.Memory{
 				BusinessID: turn.BusinessID(),
@@ -473,7 +473,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				Category:   st.Draft.MemoryCategory,
 				EntityRef:  st.Draft.MemoryEntityRef,
 			}); err != nil {
-				return "याद नहीं रख पाया। फिर कोशिश कीजिए।", nil
+				return "Could not remember that. Try again.", nil
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -483,7 +483,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				return "", err
 			}
 			telemetry.SetOutcome(ctx, telemetry.Committed)
-			return "याद रख लिया।", nil
+			return "Remembered.", nil
 		case Reject:
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -492,7 +492,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, याद नहीं रखा।", nil
+			return "Okay, not remembered.", nil
 		}
 	}
 
@@ -510,7 +510,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				Address: st.Draft.NewCustomerAddress,
 			})
 			if err != nil {
-				return "ग्राहक सेव नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not save the customer. Try again.", nil
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -522,7 +522,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			// Tell the session so the recogniser can learn the new name.
 			turn.NotifyVocab(res.Name)
 			telemetry.SetOutcome(ctx, telemetry.Committed)
-			return res.Name + " जुड़ गया।", nil
+			return res.Name + " added.", nil
 		case Reject:
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -531,7 +531,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, ग्राहक नहीं जोड़ा।", nil
+			return "Okay, customer not added.", nil
 		}
 	}
 
@@ -553,7 +553,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				StateCode:  optionalString(st.Draft.UpdateCustomerStateCode),
 			})
 			if err != nil {
-				return "ग्राहक अपडेट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not update the customer. Try again.", nil
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -564,7 +564,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}
 			turn.NotifyVocab(res.Name)
 			telemetry.SetOutcome(ctx, telemetry.Committed)
-			return res.Name + " अपडेट हो गया।", nil
+			return res.Name + " updated.", nil
 		case Reject:
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -573,7 +573,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, अपडेट नहीं किया।", nil
+			return "Okay, not updated.", nil
 		}
 	}
 
@@ -597,7 +597,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				Aliases:           st.Draft.UpdateItemAliases,
 			})
 			if err != nil {
-				return "आइटम अपडेट नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not update the item. Try again.", nil
 			}
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -608,7 +608,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}
 			turn.NotifyVocab(res.Name)
 			telemetry.SetOutcome(ctx, telemetry.Committed)
-			return res.Name + " अपडेट हो गया।", nil
+			return res.Name + " updated.", nil
 		case Reject:
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -617,7 +617,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, अपडेट नहीं किया।", nil
+			return "Okay, not updated.", nil
 		}
 	}
 
@@ -630,10 +630,10 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 		switch out {
 		case Accept:
 			if st.Draft.StockQty <= 0 {
-				return "कितना आया? मात्रा बोलिए।", nil
+				return "How much arrived? Say the quantity.", nil
 			}
 			if !verifier.Contains(st.Draft.Said, st.Draft.StockQty) {
-				return "कितना आया? मात्रा फिर से बोलिए।", nil
+				return "How much arrived? Say the quantity again.", nil
 			}
 			res, err := b.Committer.AddStock(ctx, StockRequest{
 				BusinessID: turn.BusinessID(), UserID: turn.UserID(), SessionID: turn.SessionID(),
@@ -642,7 +642,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				RatePaise: st.Draft.StockRatePaise, Opening: st.Draft.StockOpening,
 			})
 			if err != nil {
-				return "स्टॉक सेव नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not save the stock. Try again.", nil
 			}
 			b.bumpCommitted(ctx, turn, func(c *voice.Committed) { c.Stock++ })
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
@@ -658,7 +658,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				turn.NotifyVocab(res.ItemName)
 			}
 			telemetry.SetOutcome(ctx, telemetry.Committed)
-			return fmt.Sprintf("%s, अब %.0f %s हो गया।", res.ItemName, res.QtyAfter, st.Draft.StockUnit), nil
+			return fmt.Sprintf("%s now has %.0f %s.", res.ItemName, res.QtyAfter, st.Draft.StockUnit), nil
 		case Reject:
 			if err := b.Manager.Apply(turn, func(s *voice.State) error {
 				s.Draft = voice.Draft{}
@@ -667,7 +667,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, स्टॉक नहीं जोड़ा।", nil
+			return "Okay, stock not added.", nil
 		}
 	}
 
@@ -684,7 +684,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 				return verifier.ClarificationFor(err), nil
 			}
 			if !verifier.Contains(st.Draft.Said, verifier.Rupees(st.Draft.PaymentPaise)) {
-				return "कितने रुपये मिले? रकम फिर बोलिए।", nil
+				return "How much money was received? Say the amount again.", nil
 			}
 			req := BillPaymentRequest{PayAmountPaise: st.Draft.PaymentPaise, PayMode: st.Draft.PaymentMode, PayKey: st.Draft.PaymentKey}
 			req.CommitRequest = CommitRequest{
@@ -706,9 +706,9 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			res, err := b.Committer.CommitBillWithPayment(ctx, req)
 			if err != nil {
 				if errors.Is(err, ErrBillWithoutPayment) {
-					return "बिल बन गया, लेकिन पैसा जमा नहीं हुआ और वापसी भी पूरी नहीं हुई। दुकान में बिल जाँच लीजिए।", nil
+					return "The bill was saved but the payment did not go through and nothing was refunded. Check the bill in the shop.", nil
 				}
-				return "बिल सेव नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not save the bill. Try again.", nil
 			}
 			b.bumpCommitted(ctx, turn, func(c *voice.Committed) {
 				c.Bills++
@@ -732,9 +732,9 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			if due < 0 {
 				due = 0
 			}
-			extra := verifier.AmountForSpeech(res.PaidPaise) + " जमा"
+			extra := verifier.AmountForSpeech(res.PaidPaise) + " received"
 			if due > 0 {
-				extra += ", " + verifier.AmountForSpeech(due) + " बाकी"
+				extra += ", " + verifier.AmountForSpeech(due) + " udhaar"
 			}
 			return verifier.Ack(st.Draft.CustomerName, res.TotalPaise, extra), nil
 		case Reject:
@@ -745,7 +745,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, रद्द कर दिया।", nil
+			return "Okay, cancelled.", nil
 		}
 	}
 
@@ -759,7 +759,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 		switch out {
 		case Accept:
 			if !verifier.Contains(st.Draft.Said, verifier.Rupees(st.Draft.PaymentPaise)) {
-				return "कितने रुपये मिले? रकम फिर बोलिए।", nil
+				return "How much money was received? Say the amount again.", nil
 			}
 			req := PaymentRequest{
 				BusinessID:      turn.BusinessID(),
@@ -784,7 +784,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}
 			res, err := b.Committer.RecordPayment(ctx, req)
 			if err != nil {
-				return "पेमेंट सेव नहीं हो पाया। फिर कोशिश कीजिए।", nil
+				return "Could not save the payment. Try again.", nil
 			}
 			b.bumpCommitted(ctx, turn, func(c *voice.Committed) {
 				c.Payments++
@@ -814,7 +814,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, पैसा जमा नहीं किया।", nil
+			return "Okay, payment not recorded.", nil
 		}
 	}
 
@@ -838,7 +838,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			}); err != nil {
 				return "", err
 			}
-			return "ठीक है, रद्द कर दिया।", nil
+			return "Okay, cancelled.", nil
 		}
 	}
 
@@ -852,7 +852,7 @@ func (b *Brain) respond(ctx context.Context, turn *voice.Turn, transcript string
 			if updated, err := b.Manager.Resume(ctx, turn.SessionID()); err == nil && updated.Pending != nil {
 				return updated.Pending.Prompt, nil
 			}
-			return "ठीक है।", nil
+			return "Okay.", nil
 		}
 	}
 
@@ -911,7 +911,7 @@ func (b *Brain) commit(ctx context.Context, turn *voice.Turn, st voice.State) (s
 
 	res, err := b.Committer.Commit(ctx, req)
 	if err != nil {
-		return "सेव नहीं हो पाया। फिर कोशिश कीजिए।", nil
+		return "Could not save that. Try again.", nil
 	}
 
 	b.bumpCommitted(ctx, turn, func(c *voice.Committed) {
@@ -937,7 +937,7 @@ func (b *Brain) commit(ctx context.Context, turn *voice.Turn, st voice.State) (s
 
 	name := st.Draft.CustomerName
 	if st.Draft.Walkin {
-		name = "कैश बिल"
+		name = "Cash bill"
 	}
 	return verifier.Ack(name, res.TotalPaise, res.Number), nil
 }
@@ -958,9 +958,6 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 	system := b.System
 	if system == "" {
 		system = defaultSystem
-	}
-	if lang := turn.DetectedLanguage(); lang != "" {
-		system += "\n\nThe owner just spoke in " + spokenLanguageName(lang) + ". Reply in that same language, even if the last turn was in another."
 	}
 	system += "\n\nOpen draft: " + draftBriefLive(st)
 
@@ -1026,8 +1023,8 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 			// through the committer, so the tool layer still never touches the DB.
 			committed, noteErr := b.commitNote(ctx, turn, st)
 			if noteErr == nil && committed {
-				if !strings.Contains(text, "नोट") {
-					text = strings.TrimSpace(text + " नोट सेव हो गया।")
+				if !strings.Contains(text, "Note saved") {
+					text = strings.TrimSpace(text + " Note saved.")
 				}
 			} else if wrote {
 				telemetry.SetOutcome(ctx, telemetry.Clarify)
@@ -1037,7 +1034,7 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 			if text == "" {
 				// A bare "haan" after a read has nothing to add; silence would
 				// leave the owner wondering whether they were heard.
-				text = "ठीक है।"
+				text = "Okay."
 			}
 			return text, nil
 		}
@@ -1064,7 +1061,7 @@ func (b *Brain) converse(ctx context.Context, turn *voice.Turn, transcript strin
 	}
 
 	telemetry.SetOutcome(ctx, telemetry.Clarify)
-	return "एक बार फिर बोलिए, समझ नहीं आया।", nil
+	return "Say that again, I did not understand.", nil
 }
 
 // isReadTool reports whether a tool only reads. Everything else can change the
@@ -1164,7 +1161,7 @@ func controlTool(transcript string) (string, json.RawMessage, bool) {
 	case "undo", "undo that", "undo last":
 		return "undo_last", json.RawMessage(`{}`), true
 	case "finalize bill", "finalise bill":
-		return "finalize_bill", json.RawMessage(`{"prompt":"बिल पक्का करना है? हाँ या ना बोलिए।"}`), true
+		return "finalize_bill", json.RawMessage(`{"prompt":"Confirm this bill? Say yes or no."}`), true
 	case "cancel bill":
 		return "cancel_bill", json.RawMessage(`{}`), true
 	}
@@ -1190,19 +1187,6 @@ func draftBriefLive(st voice.State) string {
 		brief += " · AWAITING CONFIRMATION — nothing is saved until the owner confirms: " + st.Pending.Prompt
 	}
 	return brief
-}
-
-// spokenLanguageName renders the recogniser's BCP-47 code as a language name
-// the model understands.
-func spokenLanguageName(bcp47 string) string {
-	switch {
-	case strings.HasPrefix(bcp47, "hi"):
-		return "Hindi"
-	case strings.HasPrefix(bcp47, "en"):
-		return "English"
-	default:
-		return bcp47
-	}
 }
 
 func recentLines(st voice.State, max int) string {

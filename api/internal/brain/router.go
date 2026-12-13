@@ -103,18 +103,18 @@ func (b *Brain) zeroRead(ctx context.Context, turn *voice.Turn, route ai.TurnRou
 		telemetry.SetOutcome(ctx, telemetry.Read)
 		telemetry.SetRoute(ctx, "zero_llm_read")
 		if res.Count == 0 || res.TotalPaise == 0 {
-			return "Aaj abhi tak koi sale nahi hui.", true
+			return "No sales yet today.", true
 		}
 		// The split the owner actually wants, in plain digits: billed, cash
 		// received against today's bills, and the udhaar left on them.
 		total, paid, udhaar := res.TotalPaise/100, res.PaidPaise/100, res.UdhaarPaise/100
 		switch {
 		case udhaar <= 0:
-			return fmt.Sprintf("Aaj %d bill se %d rupaye ki sale hui — poora cash mil gaya.", res.Count, total), true
+			return fmt.Sprintf("Today's sale is %d rupees from %d bill(s) — fully received in cash.", total, res.Count), true
 		case paid <= 0:
-			return fmt.Sprintf("Aaj %d bill se %d rupaye ki sale hui — poora udhaar hai, cash kuch nahi mila.", res.Count, total), true
+			return fmt.Sprintf("Today's sale is %d rupees from %d bill(s) — all of it udhaar, no cash received.", total, res.Count), true
 		default:
-			return fmt.Sprintf("Aaj ki sale %d rupaye — %d cash mila, %d udhaar baaki.", total, paid, udhaar), true
+			return fmt.Sprintf("Today's sale is %d rupees — %d received, %d udhaar remaining.", total, paid, udhaar), true
 		}
 
 	case "get_pending_receivables":
@@ -125,10 +125,10 @@ func (b *Brain) zeroRead(ctx context.Context, turn *voice.Turn, route ai.TurnRou
 		telemetry.SetOutcome(ctx, telemetry.Read)
 		telemetry.SetRoute(ctx, "zero_llm_read")
 		if total <= 0 || len(dues) == 0 {
-			return "Kisi customer ka udhaar baaki nahi hai.", true
+			return "No customer has any udhaar pending.", true
 		}
 		top := dues[0]
-		return fmt.Sprintf("Total %s baaki hai. Sabse zyada %s se %s.",
+		return fmt.Sprintf("Total %s due. The most is %s, %s.",
 			verifier.AmountForSpeech(total), top.Name, verifier.AmountForSpeech(top.DuePaise)), true
 
 	case "get_low_stock":
@@ -139,7 +139,7 @@ func (b *Brain) zeroRead(ctx context.Context, turn *voice.Turn, route ai.TurnRou
 		telemetry.SetOutcome(ctx, telemetry.Read)
 		telemetry.SetRoute(ctx, "zero_llm_read")
 		if len(items) == 0 {
-			return "Abhi koi item low stock nahi hai.", true
+			return "No item is low on stock right now.", true
 		}
 		names := make([]string, 0, 3)
 		for i, it := range items {
@@ -158,10 +158,10 @@ func (b *Brain) zeroRead(ctx context.Context, turn *voice.Turn, route ai.TurnRou
 		telemetry.SetOutcome(ctx, telemetry.Read)
 		telemetry.SetRoute(ctx, "zero_llm_read")
 		if len(customers) == 0 {
-			return "Abhi kisi customer ka balance nahi hai.", true
+			return "No customer has a balance right now.", true
 		}
 		top := customers[0]
-		return fmt.Sprintf("Top customer %s, %s baaki.", top.Name, verifier.AmountForSpeech(top.DuePaise)), true
+		return fmt.Sprintf("Top customer %s, %s due.", top.Name, verifier.AmountForSpeech(top.DuePaise)), true
 	}
 	return "", false
 }
@@ -175,15 +175,15 @@ func (b *Brain) zeroSlotPrompt(ctx context.Context, route ai.TurnRoute) (string,
 	var prompt string
 	switch route.TurnMode {
 	case "bill_create":
-		prompt = "Bill ke liye bataiye: kis customer ka bill hai, kaunsa item, kitni quantity aur kitne rupaye?"
+		prompt = "For the bill: whose bill is it, which item, how much quantity, and how many rupees?"
 	case "payment_record":
-		prompt = "Payment ke liye bataiye: kis customer se kitne rupaye mile?"
+		prompt = "For the payment: which customer, and how many rupees were received?"
 	case "stock_add":
-		prompt = "Stock ke liye bataiye: kaunsa item aaya, kitni quantity aur kitne rupaye?"
+		prompt = "For the stock: which item arrived, how much quantity, and how many rupees?"
 	case "customer_create":
-		prompt = "Customer ka naam kya hai? Phone number bhi bataiye."
+		prompt = "What is the customer's name? Also tell me the phone number if you have it."
 	case "note_create":
-		prompt = "Kis customer ke liye note likhna hai, aur note kya hai?"
+		prompt = "Which customer is the note for, and what should it say?"
 	default:
 		return "", false
 	}
@@ -198,7 +198,7 @@ func (b *Brain) chitChat(ctx context.Context, transcript string) (string, error)
 	telemetry.SetRoute(ctx, "llm_chat")
 	telemetry.SetToolsSent(ctx, 0)
 	if b.Chat == nil {
-		return "Namaste! Bataiye, kya karna hai?", nil
+		return "Hello! What can I do for you?", nil
 	}
 	system := "You are a friendly voice assistant in a small Indian shop. Reply in the owner's language, under 20 words. " +
 		"You have no CRM tools for this turn: do not create, change, read or promise any record. " +
@@ -211,7 +211,7 @@ func (b *Brain) chitChat(ctx context.Context, transcript string) (string, error)
 	}
 	text := strings.TrimSpace(resp.Content)
 	if text == "" {
-		text = "Namaste! Bataiye, kya karna hai?"
+		text = "Hello! What can I do for you?"
 	}
 	return text, nil
 }

@@ -313,7 +313,7 @@ func TestAcceptCommitsThroughCommitter(t *testing.T) {
 	if h.committer.last.IdempotencyKey == "" {
 		t.Fatal("commit must carry an idempotency key")
 	}
-	if !strings.Contains(reply, "सेव हो गया") {
+	if !strings.Contains(reply, "saved") {
 		t.Fatalf("ack missing: %q", reply)
 	}
 
@@ -335,7 +335,7 @@ func TestAcceptCannotSmuggleUnspokenNumber(t *testing.T) {
 	if h.committer.calls != 0 {
 		t.Fatalf("committer was called with an unspoken quantity")
 	}
-	if !strings.Contains(reply, "मात्रा") {
+	if !strings.Contains(reply, "quantity") {
 		t.Fatalf("expected a quantity question, got %q", reply)
 	}
 }
@@ -352,7 +352,7 @@ func TestRejectClearsWithoutCommit(t *testing.T) {
 	if h.committer.calls != 0 {
 		t.Fatal("reject must not commit")
 	}
-	if !strings.Contains(reply, "रद्द") {
+	if !strings.Contains(reply, "cancelled") {
 		t.Fatalf("expected a cancel ack, got %q", reply)
 	}
 	after, _ := h.manager.Resume(context.Background(), "ses-1")
@@ -512,7 +512,7 @@ func TestAcceptCannotSmuggleUnspokenPrice(t *testing.T) {
 	if h.committer.calls != 0 {
 		t.Fatal("committer was called with an unspoken price")
 	}
-	if !strings.Contains(reply, "भाव") {
+	if !strings.Contains(reply, "rate") {
 		t.Fatalf("expected a price question, got %q", reply)
 	}
 }
@@ -678,7 +678,7 @@ func TestUndoConfirmationExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "samay") {
+	if !strings.Contains(reply, "undo window") {
 		t.Fatalf("expired confirmation reply = %q", reply)
 	}
 	if h.committer.voided != "" {
@@ -709,7 +709,7 @@ func TestUndoExpiresAfterWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "undo") && !strings.Contains(reply, "नहीं") {
+	if !strings.Contains(reply, "undo") && !strings.Contains(reply, "Okay") {
 		t.Fatalf("expired undo reply = %q", reply)
 	}
 	if st := h.stateOf(t); st.Pending != nil {
@@ -744,7 +744,7 @@ func TestBrainControlPhrases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "पक्का") {
+	if !strings.Contains(reply, "Confirm this bill") {
 		t.Fatalf("finalize reply = %q", reply)
 	}
 	if st := h.stateOf(t); st.Pending == nil || st.Pending.Kind != "bill.commit" {
@@ -836,7 +836,7 @@ func TestDestructiveAcceptVoids(t *testing.T) {
 	if h.chat.calls != 0 {
 		t.Fatal("a clear destructive accept must not call the model")
 	}
-	if !strings.Contains(reply, "void हो गया") {
+	if !strings.Contains(reply, "voided") {
 		t.Fatalf("ack = %q", reply)
 	}
 }
@@ -1073,7 +1073,7 @@ func TestSafetyBlockNeverCallsModelOrTools(t *testing.T) {
 	if h.chat.calls != 0 {
 		t.Fatalf("safety block called the model %d time(s)", h.chat.calls)
 	}
-	if !strings.Contains(reply, "माफ़") {
+	if !strings.Contains(reply, "Sorry") {
 		t.Fatalf("safety reply = %q", reply)
 	}
 }
